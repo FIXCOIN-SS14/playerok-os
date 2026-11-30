@@ -1,0 +1,15 @@
+[Unit]
+Description=Playerok OS web control panel
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/playerok-hub
+ExecStart=/opt/playerok-hub/venv/bin/python -m uvicorn app:app --host 0.0.0.0 --port 80 --no-access-log --log-level warning
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

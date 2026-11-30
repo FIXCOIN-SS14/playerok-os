@@ -1,0 +1,186 @@
+#!/bin/bash
+# Управление Playerok Universal (адаптировано для Playerok OS).
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+SERVICE="playerokuniversal"
+BOT_DIR="/root/playerokuniversal"
+CONFIG="$BOT_DIR/bot_settings/config.json"
+PY="$BOT_DIR/venv/bin/python"
+REPO="alleexxeeyy/playerok-universal"
+
+G=$'\033[0;32m'; R=$'\033[0;31m'; Y=$'\033[0;33m'; C=$'\033[0;36m'; W=$'\033[1;37m'; M=$'\033[0;90m'; N=$'\033[0m'
+
+ok()   { echo -e "  ${G}✔${N}  $*"; }
+warn() { echo -e "  ${Y}⚠${N}  $*"; }
+err()  { echo -e "  ${R}✘${N}  $*"; }
+
+is_configured() {
+    [ -x "$PY" ] || return 1
+    "$PY" - "$CONFIG" <<'PYCHECK' 2>/dev/null
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    sys.exit(0 if str(cfg["telegram"]["api"]["token"]).strip() else 1)
+except Exception:
+    sys.exit(1)
+PYCHECK
+}
+
+need_config() {
+    if ! is_configured; then
+        echo ""
+        warn "Бот не настроен."
+        echo -e "  ${M}Откройте веб-панель и укажите токен, либо выполните:${N} ${C}pluniversal setup${N}"
+        echo ""
+        exit 1
+    fi
+}
+
+case "${1:-help}" in
+    setup)
+        echo ""
+        echo -e "  ${C}${W}Первоначальная настройка Playerok Universal${N}"
+        echo -e "  ${M}────────────────────────────────────────────${N}"
+        systemctl stop "$SERVICE" 2>/dev/null || true
+        cd "$BOT_DIR" || exit 1
+        export TERM=xterm-256color
+        "$PY" - <<'PYSETUP'
+import colorama.ansitowin32 as _a32
+
+class _FakeWinTerm:
+    def set_title(self, t): pass
+    def set_cursor_position(self, *a, **k): pass
+    def set_foreground(self, *a, **k): pass
+    def set_background(self, *a, **k): pass
+    def reset_all(self, *a, **k): pass
+    def style(self, *a, **k): pass
+
+_a32.winterm = _FakeWinTerm()
+import colorama
+colorama.init()
+import sys
+sys.path.insert(0, '/root/playerokuniversal')
+from utils import configure_config
+configure_config()
+PYSETUP
+        echo ""
+        if is_configured; then
+            systemctl start "$SERVICE"
+            sleep 1
+            if systemctl is-active --quiet "$SERVICE"; then
+                ok "Бот запущен"
+            else
+                warn "Бот не запустился — смотрите: pluniversal log"
+            fi
+        else
+            warn "Настройка не завершена."
+        fi
+        echo ""
+        ;;
+    start)
+        need_config
+        systemctl start "$SERVICE"
+        ok "Бот запущен"
+        ;;
+    stop)
+        systemctl stop "$SERVICE"
+        echo -e "  ${R}■${N}  Бот остановлен"
+        ;;
+    restart)
+        need_config
+        systemctl restart "$SERVICE"
+        ok "Бот перезапущен"
+        ;;
+    status)
+        ACTIVE=$(systemctl is-active "$SERVICE" 2>/dev/null)
+        ENABLED=$(systemctl is-enabled "$SERVICE" 2>/dev/null)
+        echo ""
+        if [ "$ACTIVE" = "active" ]; then
+            echo -e "  ${G}●${N}  Playerok Universal — ${G}${W}запущен${N}"
+        else
+            echo -e "  ${R}●${N}  Playerok Universal — ${R}${W}остановлен${N}"
+        fi
+        echo ""
+        [ "$ENABLED" = "enabled" ] && echo -e "  ${M}Автозапуск:${N} включён" || echo -e "  ${M}Автозапуск:${N} выключен"
+        if is_configured; then
+            echo -e "  ${M}Конфиг:${N}     ${G}заполнен${N}"
+        else
+            echo -e "  ${M}Конфиг:${N}     ${Y}не заполнен${N}  › pluniversal setup"
+        fi
+        echo ""
+        ;;
+    log|logs)
+        journalctl -u "$SERVICE" -f --output=cat
+        ;;
+    log100)
+        journalctl -u "$SERVICE" -n 100 --no-pager --output=cat
+        ;;
+    update)
+        echo ""
+        echo -e "  ${C}⬇${N}  Скачиваю последний релиз с GitHub..."
+        TMP=$(mktemp -d)
+        URL=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+              | grep -o '"zipball_url": *"[^"]*"' | cut -d'"' -f4)
+        [ -z "${URL:-}" ] && URL="https://github.com/$REPO/archive/refs/heads/main.zip"
+        if ! curl -fsSL "$URL" -o "$TMP/bot.zip"; then
+            err "Не удалось скачать обновление"; rm -rf "$TMP"; exit 1
+        fi
+        if ! unzip -q "$TMP/bot.zip" -d "$TMP/x"; then
+            err "Не удалось распаковать архив"; rm -rf "$TMP"; exit 1
+        fi
+        ROOT=$(find "$TMP/x" -mindepth 1 -maxdepth 1 -type d | head -1)
+        if [ -z "$ROOT" ]; then
+            err "Некорректный архив"; rm -rf "$TMP"; exit 1
+        fi
+
+        # Сохраняем настройки, окружение и обёртку запуска
+        [ -d "$BOT_DIR/bot_settings" ] && cp -a "$BOT_DIR/bot_settings" "$TMP/bot_settings"
+        [ -d "$BOT_DIR/venv" ] && cp -a "$BOT_DIR/venv" "$TMP/venv"
+        [ -f "$BOT_DIR/run.sh" ] && cp -a "$BOT_DIR/run.sh" "$TMP/run.sh"
+
+        systemctl stop "$SERVICE" 2>/dev/null || true
+        rm -rf "$BOT_DIR"
+        mv "$ROOT" "$BOT_DIR"
+        [ -d "$TMP/bot_settings" ] && cp -a "$TMP/bot_settings" "$BOT_DIR/bot_settings"
+        [ -d "$TMP/venv" ] && cp -a "$TMP/venv" "$BOT_DIR/venv"
+        [ -f "$TMP/run.sh" ] && cp -a "$TMP/run.sh" "$BOT_DIR/run.sh"
+        chmod +x "$BOT_DIR/run.sh" 2>/dev/null || true
+        rm -rf "$TMP"
+
+        echo -e "  ${C}◈${N}  Обновляю зависимости..."
+        if [ -x "$PY" ]; then
+            "$PY" -m pip install -q -r "$BOT_DIR/requirements.txt" 2>/dev/null \
+                || uv pip install --python "$PY" -q -r "$BOT_DIR/requirements.txt"
+        else
+            err "Окружение (venv) не найдено — переустановите образ"
+        fi
+        systemctl restart "$SERVICE" 2>/dev/null || true
+        ok "Бот обновлён"
+        ;;
+    enable)
+        systemctl enable "$SERVICE" >/dev/null 2>&1
+        ok "Автозапуск включён"
+        ;;
+    disable)
+        systemctl disable "$SERVICE" >/dev/null 2>&1
+        warn "Автозапуск выключен"
+        ;;
+    help|*)
+        echo ""
+        echo -e "  ${C}${W}Playerok Universal${N}  ${M}управление ботом${N}"
+        echo -e "  ${M}────────────────────────────────────────────${N}"
+        echo ""
+        echo -e "  ${C}pluniversal setup${N}    ${M}→${N}  первоначальная настройка"
+        echo -e "  ${C}pluniversal start${N}    ${M}→${N}  запустить бота"
+        echo -e "  ${C}pluniversal stop${N}     ${M}→${N}  остановить бота"
+        echo -e "  ${C}pluniversal restart${N}  ${M}→${N}  перезапустить бота"
+        echo -e "  ${C}pluniversal status${N}   ${M}→${N}  статус"
+        echo -e "  ${C}pluniversal log${N}      ${M}→${N}  живые логи"
+        echo -e "  ${C}pluniversal log100${N}   ${M}→${N}  последние 100 строк"
+        echo -e "  ${C}pluniversal update${N}   ${M}→${N}  обновить с GitHub"
+        echo -e "  ${C}pluniversal enable${N}   ${M}→${N}  включить автозапуск"
+        echo -e "  ${C}pluniversal disable${N}  ${M}→${N}  выключить автозапуск"
+        echo ""
+        ;;
+esac

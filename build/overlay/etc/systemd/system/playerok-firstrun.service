@@ -1,0 +1,14 @@
+[Unit]
+Description=Playerok OS first boot setup
+Wants=NetworkManager.service
+After=NetworkManager.service local-fs.target
+Before=playerok-hub.service playerok-firstnet.service playerokuniversal.service
+ConditionPathExists=!/etc/playerok-hub/.firstrun-done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/playerok-firstrun
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

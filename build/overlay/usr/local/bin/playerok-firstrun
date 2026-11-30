@@ -1,0 +1,152 @@
+#!/usr/bin/python3
+"""Playerok OS — первичная настройка при первом запуске.
+
+Читает профиль, записанный установщиком, в /boot/firmware/playerok-profile.json:
+  panel_password, wifi_ssid, wifi_password, bot_token, bot_proxy, bot_api_url,
+  timezone, hostname.
+Если профиля нет (ручная запись образа) — генерирует случайный пароль и пишет
+его на загрузочный раздел. После применения профиль удаляется.
+"""
+import json
+import os
+import pathlib
+import secrets
+import string
+import subprocess
+import sys
+import time
+
+PROFILE = pathlib.Path("/boot/firmware/playerok-profile.json")
+DONE = pathlib.Path("/etc/playerok-hub/.firstrun-done")
+PASS_FILE = pathlib.Path("/etc/playerok-hub/pass")
+PASSWORD_FILE = pathlib.Path("/boot/firmware/PLAYEROK-PASSWORD.txt")
+BOT_CONFIG = pathlib.Path("/root/playerokuniversal/bot_settings/config.json")
+SETUP_JSON = pathlib.Path("/etc/playerok-hub/setup.json")
+
+
+def log(msg: str) -> None:
+    print(f"[firstrun] {msg}", flush=True)
+
+
+def run(cmd, timeout=120, input_text=None):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout, input=input_text)
+        return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        return 1, "", str(exc)
+
+
+def main() -> int:
+    if DONE.exists():
+        return 0
+
+    profile = {}
+    if PROFILE.exists():
+        try:
+            data = json.loads(PROFILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                profile = data
+                log("профиль установщика найден")
+        except Exception as exc:  # noqa: BLE001
+            log(f"профиль не прочитан: {exc}")
+
+    password = str(profile.get("panel_password") or "").strip()
+    generated = False
+    if len(password) < 10:
+        password = "".join(secrets.choice(string.ascii_letters + string.digits)
+                           for _ in range(14))
+        generated = True
+
+    PASS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PASS_FILE.write_text(password + "\n", encoding="utf-8")
+    os.chmod(PASS_FILE, 0o600)
+
+    rc, out, err = run(["chpasswd"], input_text=f"pi:{password}\n")
+    if rc != 0:
+        log(f"не удалось задать пароль pi: {err or out}")
+    else:
+        log("пароль панели и SSH задан")
+
+    if generated:
+        PASSWORD_FILE.write_text(
+            "Playerok OS — данные доступа\n"
+            "============================\n\n"
+            f"Пароль веб-панели: {password}\n"
+            f"Пароль SSH (pi):   {password}\n\n"
+            "Смените пароль в панели после первого входа.\n",
+            encoding="utf-8",
+        )
+        log("случайный пароль записан в PLAYEROK-PASSWORD.txt на загрузочном разделе")
+    else:
+        try:
+            PASSWORD_FILE.unlink()
+        except FileNotFoundError:
+            pass
+
+    ssid = str(profile.get("wifi_ssid") or "").strip()
+    psk = str(profile.get("wifi_password") or "")
+    if ssid:
+        run(["rfkill", "unblock", "wifi"], 10)
+        run(["nmcli", "radio", "wifi", "on"], 10)
+        cmd = ["nmcli", "--wait", "45", "device", "wifi", "connect", ssid]
+        if psk:
+            cmd += ["password", psk]
+        rc, out, err = run(cmd, 60)
+        log(f"Wi-Fi «{ssid}»: " + ("подключено" if rc == 0 else f"не удалось ({err or out})"))
+
+    token = str(profile.get("bot_token") or "").strip()
+    if token:
+        cfg = {}
+        if BOT_CONFIG.exists():
+            try:
+                cfg = json.loads(BOT_CONFIG.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                cfg = {}
+        api = cfg.setdefault("telegram", {}).setdefault("api", {})
+        api["token"] = token
+        api["proxy"] = str(profile.get("bot_proxy") or "").strip()
+        api["custom_api_url"] = str(profile.get("bot_api_url") or "").strip()
+        BOT_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        tmp = BOT_CONFIG.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=4), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(BOT_CONFIG)
+        log("токен Telegram записан в конфиг бота")
+
+    tz = str(profile.get("timezone") or "").strip()
+    if tz and pathlib.Path("/usr/share/zoneinfo", tz).exists():
+        try:
+            pathlib.Path("/etc/localtime").symlink_to(f"/usr/share/zoneinfo/{tz}")
+            pathlib.Path("/etc/timezone").write_text(tz + "\n", encoding="utf-8")
+            log(f"часовой пояс: {tz}")
+        except OSError as exc:
+            log(f"часовой пояс не применён: {exc}")
+
+    hostname = str(profile.get("hostname") or "").strip()
+    if hostname and len(hostname) <= 63 and all(c.isalnum() or c in "-." for c in hostname):
+        run(["hostnamectl", "set-hostname", hostname], 15)
+        log(f"имя устройства: {hostname}")
+
+    # Сохраняем только несекретные сведения для панели и удаляем профиль.
+    try:
+        SETUP_JSON.write_text(json.dumps({
+            "wifi_ssid": ssid,
+            "timezone": tz,
+            "configured_at": int(time.time()),
+        }, ensure_ascii=False), encoding="utf-8")
+        os.chmod(SETUP_JSON, 0o600)
+    except OSError:
+        pass
+    try:
+        PROFILE.unlink()
+        log("профиль установщика удалён")
+    except FileNotFoundError:
+        pass
+
+    DONE.write_text("ok\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playerok OS — установка</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header id="titlebar">
+  <div class="brand"><span class="dot"></span>Playerok <b>OS</b>
+    <span class="tb-sub">Установщик <span id="tb-ver"></span></span>
+  </div>
+  <div class="win-btns">
+    <button id="btn-min" title="Свернуть" aria-label="Свернуть">–</button>
+    <button id="btn-close" title="Закрыть" aria-label="Закрыть">×</button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <div class="side-brand">
+      <div class="badge-logo"><span class="dot"></span></div>
+      <div>
+        <div class="side-title">Playerok OS</div>
+        <div class="side-sub">Raspberry Pi 3</div>
+      </div>
+    </div>
+    <nav class="steps">
+      <div class="step" data-step="drive"><span>1</span><div><b>Носитель</b><small>SD, USB или диск</small></div></div>
+      <div class="step" data-step="settings"><span>2</span><div><b>Настройки</b><small>пароль, Wi-Fi, бот</small></div></div>
+      <div class="step" data-step="confirm"><span>3</span><div><b>Подтверждение</b><small>проверка данных</small></div></div>
+      <div class="step" data-step="progress"><span>4</span><div><b>Запись</b><small>образ и профиль</small></div></div>
+    </nav>
+    <div class="side-note">
+      <div class="note-dot"></div>
+      В установщик вшит только образ ОС. Всё, что вы введёте, останется на этом компьютере
+      до записи и будет удалено после первого запуска Pi.
+    </div>
+  </aside>
+
+  <main class="content">
+    <section id="page-welcome" class="page active">
+      <div class="hero">
+        <div class="logo-big"><span class="dot"></span>Playerok <b>OS</b></div>
+        <h1>Установка операционной системы</h1>
+        <p class="sub">Универсальная система для Raspberry Pi 3 с Telegram-ботом, веб-панелью
+          и режимом роутера. Образ нужной версии уже вшит в установщик — интернет
+          при установке не нужен. Выберите носитель и заполните параметры.</p>
+        <div class="chips">
+          <span class="chip">Версия <b id="welcome-ver">…</b></span>
+          <span class="chip">Windows 10/11</span>
+          <span class="chip">Raspberry Pi 3</span>
+        </div>
+        <div class="hero-grid">
+          <div><b>SD / USB / внешний диск</b><span>Системный диск Windows заблокирован</span></div>
+          <div><b>Свой профиль</b><span>пароль, Wi-Fi, токен бота</span></div>
+          <div><b>Чистый образ</b><span>без личных данных</span></div>
+        </div>
+        <div id="elevate-banner" class="banner hidden">
+          <span>Установщику нужны права администратора для записи на диск.</span>
+          <button id="relaunch" class="btn small">Перезапустить от администратора</button>
+        </div>
+        <button id="start" class="btn primary wide">Начать установку</button>
+      </div>
+    </section>
+
+    <section id="page-drive" class="page">
+      <div class="page-head">
+        <h1>Выберите носитель</h1>
+        <p>Будут показаны все подключённые диски. Системный диск Windows отмечен замком
+          и недоступен — запись на него заблокирована технически.</p>
+      </div>
+      <div class="row space">
+        <div class="hint">Данные на выбранном носителе будут полностью удалены.</div>
+        <button id="refresh-disks" class="btn ghost small">Обновить список</button>
+      </div>
+      <div id="disk-list" class="disk-list">
+        <div class="loading">Получаю список дисков…</div>
+      </div>
+      <div id="disk-error" class="error-box hidden"></div>
+      <div class="nav-row">
+        <button class="btn ghost" data-back="welcome">Назад</button>
+        <button id="to-settings" class="btn primary" disabled>Далее</button>
+      </div>
+    </section>
+
+    <section id="page-settings" class="page">
+      <div class="page-head">
+        <h1>Параметры системы</h1>
+        <p>Всё можно изменить позже в панели. Пароль панели обязателен; остальное — по желанию.</p>
+      </div>
+
+      <div class="form-card">
+        <label class="field">
+          <span>Пароль панели и SSH <i>обязательно</i></span>
+          <div class="input-row">
+            <input id="panel-password" type="password" minlength="10" autocomplete="new-password"
+                   placeholder="Не короче 10 символов">
+            <button type="button" id="toggle-pass" class="btn ghost small">Показать</button>
+          </div>
+        </label>
+      </div>
+
+      <div class="form-card">
+        <div class="card-head">
+          <div>
+            <b>Wi-Fi</b>
+            <span class="muted">Необязательно. Если не указать — Pi поднимет точку доступа PlayerokOS.</span>
+          </div>
+        </div>
+        <div class="two">
+          <label class="field"><span>Имя сети</span><input id="wifi-ssid" placeholder="Моя сеть" autocomplete="off"></label>
+          <label class="field"><span>Пароль Wi-Fi</span><input id="wifi-pass" type="password" placeholder="8–63 символа" autocomplete="new-password"></label>
+        </div>
+      </div>
+
+      <div class="form-card">
+        <div class="card-head">
+          <div>
+            <b>Telegram-бот</b>
+            <span class="muted">Необязательно. Токен можно добавить позже в панели.</span>
+          </div>
+        </div>
+        <label class="field"><span>Токен от @BotFather</span><input id="bot-token" placeholder="123456789:AA…" autocomplete="off"></label>
+        <div class="two">
+          <label class="field"><span>Прокси</span><input id="bot-proxy" placeholder="user:pass@ip:port" autocomplete="off"></label>
+          <label class="field"><span>URL Telegram API</span><input id="bot-api" placeholder="https://api.telegram.org" autocomplete="off"></label>
+        </div>
+      </div>
+
+      <div id="settings-error" class="error-box hidden"></div>
+      <div class="nav-row">
+        <button class="btn ghost" data-back="drive">Назад</button>
+        <button id="to-confirm" class="btn primary">Далее</button>
+      </div>
+    </section>
+
+    <section id="page-confirm" class="page">
+      <div class="page-head">
+        <h1>Подтверждение</h1>
+        <p>Проверьте выбранный носитель и параметры. Запись необратима.</p>
+      </div>
+      <div class="summary">
+        <div class="sum-card">
+          <span class="sum-label">Носитель</span>
+          <b id="sum-disk">—</b>
+          <span id="sum-disk-sub" class="muted"></span>
+        </div>
+        <div class="sum-card">
+          <span class="sum-label">Версия ОС</span>
+          <b id="sum-version">—</b>
+          <span class="muted">образ вшит в установщик этой версии</span>
+        </div>
+        <div class="sum-card">
+          <span class="sum-label">Wi-Fi</span>
+          <b id="sum-wifi">—</b>
+          <span class="muted" id="sum-wifi-sub"></span>
+        </div>
+        <div class="sum-card">
+          <span class="sum-label">Telegram-бот</span>
+          <b id="sum-bot">—</b>
+          <span class="muted">токен сохранится в профиле</span>
+        </div>
+      </div>
+      <div class="warn-box">
+        <b>Все данные на диске будут удалены.</b>
+        Убедитесь, что на носителе нет нужных файлов. Системный диск Windows установщик
+        не позволит выбрать и повторно проверит его перед записью.
+      </div>
+      <label class="check">
+        <input type="checkbox" id="confirm-check">
+        <span>Я понимаю, что данные на выбранном носителе будут удалены</span>
+      </label>
+      <div id="confirm-error" class="error-box hidden"></div>
+      <div class="nav-row">
+        <button class="btn ghost" data-back="settings">Назад</button>
+        <button id="install" class="btn danger" disabled>Установить</button>
+      </div>
+    </section>
+
+    <section id="page-progress" class="page">
+      <div class="progress-wrap">
+        <div class="progress-head">
+          <div>
+            <div class="stage" id="stage-label">Подготовка…</div>
+            <div class="muted" id="stage-detail"></div>
+          </div>
+          <div class="percent" id="percent">0%</div>
+        </div>
+        <div class="bar"><i id="bar-fill"></i></div>
+        <div class="progress-meta">
+          <span id="speed"></span>
+          <span id="bytes"></span>
+        </div>
+        <div id="install-log" class="log"></div>
+        <div id="progress-error" class="error-box hidden"></div>
+        <div class="nav-row">
+          <button id="cancel" class="btn ghost">Отменить</button>
+          <button id="back-from-error" class="btn primary hidden">Вернуться</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="page-done" class="page">
+      <div class="done-wrap">
+        <div class="done-icon" id="done-icon">✓</div>
+        <h1 id="done-title">Готово</h1>
+        <p id="done-text" class="sub">Образ записан. Выньте носитель, вставьте его в Raspberry Pi 3
+          и включите питание.</p>
+        <div class="done-note" id="done-note"></div>
+        <button id="close-app" class="btn primary wide">Закрыть установщик</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

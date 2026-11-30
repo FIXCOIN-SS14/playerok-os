@@ -1,0 +1,57 @@
+#!/bin/bash
+# Поднимает точку доступа PlayerokOS на wlan0 через NetworkManager.
+# Имя и пароль можно задать файлами /etc/playerok-router/ssid и /etc/playerok-router/pass
+# (их пишет страница роутера). Без файлов — значения по умолчанию.
+# --restart пересоздаёт точку доступа даже если она уже включена (после смены имени/пароля).
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CON="PlayerokOS"
+CONF_DIR="/etc/playerok-router"
+SSID="PlayerokOS"
+PASS="playerok1234"
+
+FORCE=0
+case "${1:-}" in
+    --restart|--force) FORCE=1 ;;
+esac
+
+if [ -r "$CONF_DIR/ssid" ]; then
+    v=$(cat "$CONF_DIR/ssid" 2>/dev/null || true)
+    [ -n "$v" ] && SSID="$v"
+fi
+if [ -r "$CONF_DIR/pass" ]; then
+    v=$(cat "$CONF_DIR/pass" 2>/dev/null || true)
+    [ -n "$v" ] && PASS="$v"
+fi
+
+if [ -z "$SSID" ] || [ ${#PASS} -lt 8 ] || [ ${#PASS} -gt 63 ]; then
+    echo "Некорректные имя или пароль точки доступа"
+    exit 2
+fi
+
+rfkill unblock wifi 2>/dev/null || true
+nmcli radio wifi on 2>/dev/null || true
+
+if [ "$FORCE" -eq 0 ] && nmcli -t -f NAME con show --active 2>/dev/null | grep -qx "$CON"; then
+    echo "Точка доступа уже включена"
+    exit 0
+fi
+
+# При --restart активное подключение удаляем и создаём заново с новыми параметрами.
+nmcli con delete "$CON" >/dev/null 2>&1 || true
+
+out=$(nmcli --wait 30 device wifi hotspot ifname wlan0 con-name "$CON" ssid "$SSID" password "$PASS" 2>&1)
+rc=$?
+if [ $rc -ne 0 ]; then
+    echo "$out"
+    exit $rc
+fi
+
+# Не поднимать точку доступа автоматически после перезагрузки,
+# если пользователь уже настроил домашнюю сеть.
+nmcli con modify "$CON" connection.autoconnect no >/dev/null 2>&1 || true
+nmcli con up "$CON" >/dev/null 2>&1 || true
+
+echo "Точка доступа $SSID включена: http://10.42.0.1"
+exit 0

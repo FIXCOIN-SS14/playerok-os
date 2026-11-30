@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>Playerok OS</title>
+<link rel="stylesheet" href="/static/vendor/xterm.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div id="login" class="login-wrap">
+  <form id="login-form" class="login-card" autocomplete="on">
+    <div class="logo"><span class="dot"></span>Playerok <b>OS</b></div>
+    <p class="muted">Пароль — в файле <code>PLAYEROK-PASSWORD.txt</code> на загрузочном разделе SD-карты.</p>
+    <input id="login-pass" type="password" placeholder="Пароль" autocomplete="current-password" required>
+    <button class="btn primary" type="submit">Войти</button>
+    <div id="login-error" class="error"></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <div class="brand"><span class="dot"></span>Playerok <b>OS</b></div>
+    <nav id="tabs">
+      <button data-tab="overview" class="tab active">Обзор</button>
+      <button data-tab="bot" class="tab">Бот</button>
+      <button data-tab="wifi" class="tab">Wi-Fi</button>
+      <button data-tab="term" class="tab">Терминал</button>
+    </nav>
+    <div class="head-right">
+      <span id="online-badge" class="badge">…</span>
+      <button id="btn-logout" class="icon-btn" title="Выйти">⏻</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="tab-overview" class="tab-panel active">
+      <div class="grid">
+        <div class="card">
+          <div class="card-title">Бот</div>
+          <div class="big" id="ov-bot">—</div>
+          <div class="muted" id="ov-bot-sub">—</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Интернет</div>
+          <div class="big" id="ov-net">—</div>
+          <div class="muted" id="ov-net-sub"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">CPU</div>
+          <div class="big" id="ov-cpu">—</div>
+          <div class="bar"><i id="ov-cpu-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Память</div>
+          <div class="big" id="ov-mem">—</div>
+          <div class="bar"><i id="ov-mem-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Диск</div>
+          <div class="big" id="ov-disk">—</div>
+          <div class="bar"><i id="ov-disk-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Температура</div>
+          <div class="big" id="ov-temp">—</div>
+          <div class="muted" id="ov-uptime"></div>
+        </div>
+      </div>
+
+      <div class="card wide">
+        <div class="card-title">Подключение</div>
+        <div class="kv"><span>Адрес панели</span><b id="ov-url">—</b></div>
+        <div class="kv"><span>Wi-Fi</span><b id="ov-wifi">—</b></div>
+        <div class="kv"><span>IP-адрес</span><b id="ov-ip">—</b></div>
+        <div class="kv"><span>Имя устройства</span><b id="ov-host">—</b></div>
+      </div>
+    </section>
+
+    <section id="tab-bot" class="tab-panel">
+      <div class="card wide">
+        <div class="row space">
+          <div>
+            <div class="card-title">Telegram-бот</div>
+            <div class="big" id="bot-state">—</div>
+            <div class="muted" id="bot-hint"></div>
+          </div>
+          <div class="row wrap">
+            <button class="btn" id="btn-bot-start">Запустить</button>
+            <button class="btn" id="btn-bot-restart">Перезапустить</button>
+            <button class="btn danger" id="btn-bot-stop">Остановить</button>
+          </div>
+        </div>
+        <label class="switch"><input type="checkbox" id="bot-autostart"> Автозапуск при включении</label>
+      </div>
+
+      <div class="card wide">
+        <div class="card-title">Настройки подключения</div>
+        <label for="cfg-token">Токен Telegram (от @BotFather)</label>
+        <input type="password" id="cfg-token" autocomplete="off" placeholder="не задан">
+        <div class="two">
+          <div>
+            <label for="cfg-proxy">Прокси (необязательно)</label>
+            <input id="cfg-proxy" placeholder="user:pass@ip:port">
+          </div>
+          <div>
+            <label for="cfg-api">URL Telegram API (необязательно)</label>
+            <input id="cfg-api" placeholder="https://api.telegram.org">
+          </div>
+        </div>
+        <div class="row pad-top">
+          <button class="btn primary" id="btn-save-cfg">Сохранить</button>
+          <span class="muted" id="cfg-status"></span>
+        </div>
+      </div>
+
+      <div class="card wide">
+        <div class="row space">
+          <div class="card-title">Логи</div>
+          <button class="btn small" id="btn-logs-refresh">Обновить</button>
+        </div>
+        <pre id="bot-logs" class="logs">—</pre>
+      </div>
+    </section>
+
+    <section id="tab-wifi" class="tab-panel">
+      <div class="card wide">
+        <div class="row space">
+          <div>
+            <div class="card-title">Сеть</div>
+            <div class="big" id="wifi-state">—</div>
+            <div class="muted" id="wifi-sub"></div>
+          </div>
+          <div class="row wrap">
+            <button class="btn" id="btn-wifi-scan">Сканировать</button>
+            <button class="btn" id="btn-hotspot">Точка доступа</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card wide">
+        <div class="card-title">Доступные сети</div>
+        <div class="muted" style="margin-bottom:8px">После подключения к домашней сети точка доступа выключится, а панель будет доступна по адресу <b>http://playerok-os.local</b> (или по IP) в этой сети.</div>
+        <div id="wifi-list" class="netlist"><div class="muted">Нажмите «Сканировать»</div></div>
+        <div id="wifi-form" class="hidden pad-top">
+          <label>Пароль для <b id="wifi-form-ssid"></b></label>
+          <div class="row">
+            <input type="password" id="wifi-pass" placeholder="пароль Wi-Fi (если нужен)">
+            <button class="btn primary" id="btn-wifi-connect">Подключиться</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-term" class="tab-panel term-panel">
+      <div id="terminal"></div>
+      <div class="term-note muted">Полноценная консоль root. Управление ботом: <code>pluniversal</code></div>
+    </section>
+  </main>
+
+  <footer>
+    <span class="muted">Playerok OS <span id="ver"></span></span>
+    <div class="row">
+      <button class="btn small" id="btn-pass">Сменить пароль</button>
+      <button class="btn small" id="btn-reboot">Перезагрузка</button>
+      <button class="btn small danger" id="btn-shutdown">Выключить</button>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast"></div>
+</div>
+
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

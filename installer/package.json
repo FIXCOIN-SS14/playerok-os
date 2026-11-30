@@ -1,0 +1,56 @@
+{
+  "name": "playerok-os-installer",
+  "productName": "Playerok OS Setup",
+  "version": "1.0.0",
+  "description": "Playerok OS installer for Windows",
+  "main": "main.js",
+  "author": "Playerok OS contributors",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1",
+    "dist": "node scripts/build.js"
+  },
+  "build": {
+    "appId": "os.playerok.installer",
+    "productName": "Playerok OS Setup",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "ui/**",
+      "version.json"
+    ],
+    "extraResources": [
+      {
+        "from": "helper/dist/playerok-flash.exe",
+        "to": "helper/playerok-flash.exe"
+      },
+      {
+        "from": "assets/image.img.xz",
+        "to": "image.img.xz"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "requireAdministrator",
+      "artifactName": "PlayerokOS-Setup-v${version}.exe"
+    },
+    "portable": {
+      "artifactName": "PlayerokOS-Setup-v${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

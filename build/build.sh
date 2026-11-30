@@ -1,0 +1,551 @@
+#!/bin/bash
+# ============================================================
+#  Playerok OS — сборка образа для Raspberry Pi 3 (arm64)
+#  Запускать в WSL (Ubuntu) от root:
+#     wsl -u root -e bash /path/to/build.sh
+# ============================================================
+set -Eeuo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT="$(dirname "$HERE")"
+BUILD_ROOT="${BUILD_ROOT:-/root/playerok-os-build}"
+CACHE="$BUILD_ROOT/cache"
+WORK="$BUILD_ROOT/work"
+OUT="${OUT:-$BUILD_ROOT/output}"
+DEST="${DEST:-$PROJECT/output}"
+
+IMG_URL="${IMG_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz}"
+GROW="${GROW:-3G}"
+HOSTNAME_OS="${HOSTNAME_OS:-playerok-os}"
+TZ_NAME="${TZ_NAME:-Europe/Moscow}"
+WIFI_COUNTRY="${WIFI_COUNTRY:-RU}"
+BOT_SRC="${BOT_SRC:-$PROJECT/src/playerok-universal}"
+BOT_BACKUP="${BOT_BACKUP:-}"          # пусто = публичная сборка без личных данных
+OS_VERSION="${OS_VERSION:-$(cat "$PROJECT/VERSION" 2>/dev/null | tr -d '[:space:]')}"
+OS_VERSION="${OS_VERSION:-1.2}"
+COMPRESS="${COMPRESS:-1}"
+
+MNT="$WORK/mnt"
+IMG="$WORK/playerok-os.img"
+LOOP=""
+
+G=$'\033[0;32m'; R=$'\033[0;31m'; Y=$'\033[0;33m'; C=$'\033[0;36m'; B=$'\033[1m'; M=$'\033[0;90m'; N=$'\033[0m'
+log()  { echo -e "${C}${B}▸${N} $*"; }
+ok()   { echo -e "  ${G}✔${N} $*"; }
+warn() { echo -e "  ${Y}⚠${N} $*"; }
+die()  { echo -e "\n  ${R}${B}✘ $*${N}\n"; exit 1; }
+
+download() { # url dest
+    local url="$1" dest="$2" i
+    for i in 1 2 3; do
+        if curl -fL --retry 5 --retry-all-errors --progress-bar -o "$dest.part" "$url"; then
+            mv -f "$dest.part" "$dest"
+            return 0
+        fi
+        rm -f "$dest.part"
+        sleep 5
+    done
+    return 1
+}
+
+[ "$EUID" -eq 0 ] || die "Запустите от root: sudo bash $0"
+[ -f "$BOT_SRC/bot.py" ] || die "Не найден исходник бота в $BOT_SRC"
+[ -f "$HERE/hub/app.py" ] || die "Не найден hub/app.py"
+
+mkdir -p "$CACHE" "$WORK" "$OUT"
+
+cleanup() {
+    set +e
+    umount "$MNT/boot/firmware" 2>/dev/null
+    umount -R "$MNT/dev" 2>/dev/null
+    umount "$MNT/proc" 2>/dev/null
+    umount -R "$MNT/sys" 2>/dev/null
+    umount -R "$MNT" 2>/dev/null
+    [ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
+}
+trap cleanup EXIT
+
+# ── 1. инструменты хоста ─────────────────────────────────────
+log "Проверяю инструменты сборки"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+    curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl \
+    >/dev/null
+ok "Инструменты готовы"
+
+# ── 2. qemu-user + binfmt ────────────────────────────────────
+log "Настраиваю qemu-user для arm64"
+QEMU=/usr/bin/qemu-aarch64-static
+if [ ! -x "$QEMU" ]; then
+    download https://github.com/multiarch/qemu-user-static/releases/latest/download/qemu-aarch64-static \
+        "$WORK/qemu-static.tmp" \
+        || die "Не удалось скачать qemu-aarch64-static"
+    install -m 0755 "$WORK/qemu-static.tmp" "$QEMU"
+    rm -f "$WORK/qemu-static.tmp"
+fi
+
+if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
+    mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+fi
+if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+    echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null || true
+fi
+# В WSL магия binfmt обрезается по NUL-байту, поэтому стандартная 20-байтная
+# маска ELF не работает (все 64-битные ELF начинают матчиться → рекурсия → ELOOP).
+# Используем смещение 18 (e_machine): один байт 0xb7 = AArch64.
+if ! python3 - <<'PYEOF'
+line = b":qemu-aarch64:M:18:\xb7:\xff:/usr/bin/qemu-aarch64-static:F"
+with open("/proc/sys/fs/binfmt_misc/register", "wb") as f:
+    f.write(line)
+PYEOF
+then
+    die "Не удалось включить binfmt_misc для aarch64 (нужен WSL2)"
+fi
+[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "binfmt для aarch64 не активировался"
+ok "binfmt зарегистрирован (aarch64, fix-binary)"
+
+# ── 3. базовый образ ────────────────────────────────────────
+log "Скачиваю базовый образ Raspberry Pi OS Lite (Trixie, arm64)"
+XZ="$CACHE/base.img.xz"
+if [ ! -f "$XZ" ]; then
+    download "$IMG_URL" "$XZ" || die "Ошибка скачивания образа"
+fi
+EXPECTED=$(curl -fsSL "$IMG_URL.sha256" | awk '{print $1}')
+ACTUAL=$(sha256sum "$XZ" | awk '{print $1}')
+[ "$EXPECTED" = "$ACTUAL" ] || die "sha256 базового образа не совпал"
+ok "Базовый образ проверен ($(du -h "$XZ" | cut -f1))"
+
+log "Распаковываю"
+rm -f "$IMG"
+xz -dc "$XZ" > "$IMG"
+
+# ── 4. расширяем корневой раздел ────────────────────────────
+log "Расширяю образ на $GROW"
+truncate -s "+$GROW" "$IMG"
+LOOP=$(losetup -f --show -P "$IMG") || die "losetup не сработал"
+partx -u "$LOOP" 2>/dev/null || true
+sleep 1
+[ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "Не найдены разделы ${LOOP}p1/p2"
+parted -s "$LOOP" resizepart 2 100% || die "parted resizepart не сработал"
+partx -u "$LOOP" 2>/dev/null || true
+sleep 1
+e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
+resize2fs "${LOOP}p2" || die "resize2fs не сработал"
+
+# ── 5. монтирование ─────────────────────────────────────────
+mkdir -p "$MNT"
+mount "${LOOP}p2" "$MNT" || die "Не удалось смонтировать корень"
+mkdir -p "$MNT/boot/firmware"
+mount "${LOOP}p1" "$MNT/boot/firmware" || die "Не удалось смонтировать boot"
+ok "Образ смонтирован"
+
+cp -a "$QEMU" "$MNT/usr/bin/qemu-aarch64-static"
+mount --rbind /dev "$MNT/dev"
+mount --bind /dev/pts "$MNT/dev/pts" 2>/dev/null || true
+mount -t proc proc "$MNT/proc"
+mount --rbind /sys "$MNT/sys"
+
+RESOLV_TARGET=$(readlink "$MNT/etc/resolv.conf" 2>/dev/null || true)
+rm -f "$MNT/etc/resolv.conf"
+cp /etc/resolv.conf "$MNT/etc/resolv.conf"
+
+cat > "$MNT/usr/sbin/policy-rc.d" <<'EOF'
+#!/bin/sh
+exit 101
+EOF
+chmod +x "$MNT/usr/sbin/policy-rc.d"
+
+chroot_exec() {
+    chroot "$MNT" /usr/bin/env -i \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        HOME=/root LANG=C.UTF-8 LC_ALL=C.UTF-8 TERM=dumb \
+        DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none \
+        "$@"
+}
+
+if ! chroot_exec /bin/true; then
+    die "arm64-бинарники не запускаются через qemu (binfmt). Проверьте WSL2."
+fi
+ok "qemu работает: arm64 окружение готово"
+
+# ── 6. пакеты ───────────────────────────────────────────────
+log "Устанавливаю системные пакеты (несколько минут)"
+chroot_exec apt-get update -qq
+chroot_exec apt-get -y -qq \
+    -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold \
+    install --no-install-recommends \
+    python3 ca-certificates curl unzip wget jq git nano htop sudo openssh-server \
+    avahi-daemon libnss-mdns wireless-regdb iw rfkill dnsmasq-base \
+    build-essential libxml2-dev libxslt1-dev libssl-dev libffi-dev zlib1g-dev \
+    systemd-timesyncd \
+    || die "apt-get install завершился ошибкой"
+chroot_exec systemctl disable dnsmasq >/dev/null 2>&1 || true
+ok "Пакеты установлены"
+
+# ── 7. пароль ───────────────────────────────────────────────
+# Для публичной сборки пароль не задаётся здесь: при первом запуске
+# playerok-firstrun сгенерирует его или возьмёт из профиля установщика.
+PASSWORD="${PLAYEROK_PASSWORD:-}"
+if [ -n "$PASSWORD" ]; then
+    [ ${#PASSWORD} -ge 10 ] || die "Пароль должен быть не короче 10 символов"
+fi
+SECRET=$(head -c 48 /dev/urandom | sha256sum | cut -d' ' -f1)
+
+# ── 8. бот ──────────────────────────────────────────────────
+log "Копирую Playerok Universal"
+mkdir -p "$MNT/root/playerokuniversal"
+rsync -a --exclude .git --exclude venv --exclude bot_settings \
+      --exclude __pycache__ --exclude logs --exclude .temp_update \
+      "$BOT_SRC/" "$MNT/root/playerokuniversal/"
+rm -rf "$MNT/root/playerokuniversal/bot_settings"
+
+if [ -n "$BOT_BACKUP" ] && [ -d "$BOT_BACKUP/bot_settings" ]; then
+    log "Вшиваю настройки и данные бота из бэкапа (приватная сборка)"
+    rm -rf "$MNT/root/playerokuniversal/bot_settings" "$MNT/root/playerokuniversal/bot_data"
+    mkdir -p "$MNT/root/playerokuniversal/bot_settings" "$MNT/root/playerokuniversal/bot_data"
+    cp -a "$BOT_BACKUP/bot_settings/." "$MNT/root/playerokuniversal/bot_settings/"
+    if [ -d "$BOT_BACKUP/bot_data" ]; then
+        cp -a "$BOT_BACKUP/bot_data/." "$MNT/root/playerokuniversal/bot_data/"
+    fi
+    rm -f "$MNT/root/playerokuniversal/bot_data/.instance.lock"
+    chmod 600 "$MNT/root/playerokuniversal/bot_settings/config.json" 2>/dev/null || true
+    chown -R root:root "$MNT/root/playerokuniversal"
+    ok "Настройки и данные бота вшиты (аккаунт уже настроен)"
+else
+    ok "Публичная сборка: личные настройки бота не вшиваются (бот потребует токен)"
+fi
+
+log "Ставлю uv (arm64)"
+download https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-gnu.tar.gz \
+    "$WORK/uv.tar.gz" \
+    || die "Не удалось скачать uv"
+rm -rf "$WORK/uv-extract"; mkdir -p "$WORK/uv-extract"
+tar -xzf "$WORK/uv.tar.gz" -C "$WORK/uv-extract"
+UVBIN=$(find "$WORK/uv-extract" -maxdepth 2 -type f -name uv | head -1)
+[ -n "$UVBIN" ] || die "uv не найден в архиве"
+install -m 0755 "$UVBIN" "$MNT/usr/local/bin/uv"
+UVX=$(find "$WORK/uv-extract" -maxdepth 2 -type f -name uvx | head -1)
+[ -n "$UVX" ] && install -m 0755 "$UVX" "$MNT/usr/local/bin/uvx" || true
+
+UVENV="UV_PYTHON_INSTALL_DIR=/opt/python UV_CACHE_DIR=/root/.cache/uv"
+log "Ставлю Python 3.12 в образ (через qemu, это долго)"
+chroot_exec env $UVENV uv python install 3.12 || die "uv python install не сработал"
+chroot_exec env $UVENV uv venv --seed --python 3.12 /root/playerokuniversal/venv \
+    || die "Не удалось создать venv бота"
+log "Устанавливаю зависимости бота"
+chroot_exec env $UVENV uv pip install \
+    --python /root/playerokuniversal/venv/bin/python \
+    -r /root/playerokuniversal/requirements.txt \
+    || die "Зависимости бота не установились"
+chroot_exec /root/playerokuniversal/venv/bin/python -c \
+    "import aiogram, requests, lxml, curl_cffi; print('bot deps ok')" \
+    || die "Проверка зависимостей бота не прошла"
+ok "Окружение бота готово"
+
+# ── 9. веб-панель ───────────────────────────────────────────
+log "Ставлю веб-панель"
+mkdir -p "$MNT/opt/playerok-hub/static/vendor"
+cp -a "$HERE/hub/app.py" "$MNT/opt/playerok-hub/app.py"
+for f in "$HERE"/hub/static/*; do
+    [ -f "$f" ] && cp -a "$f" "$MNT/opt/playerok-hub/static/"
+done
+
+VENDOR="$MNT/opt/playerok-hub/static/vendor"
+fetch_asset() { # name expected_substr url...
+    local name="$1" needle="$2"; shift 2
+    local dest="$VENDOR/$name"
+    for url in "$@"; do
+        if curl -fsSL --retry 2 -o "$dest.tmp" "$url" 2>/dev/null && [ -s "$dest.tmp" ] \
+           && grep -q -- "$needle" "$dest.tmp"; then
+            mv "$dest.tmp" "$dest"
+            return 0
+        fi
+    done
+    rm -f "$dest.tmp"
+    return 1
+}
+fetch_asset xterm.js "Terminal" \
+    "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" \
+    "https://unpkg.com/@xterm/xterm@5.5.0/lib/xterm.js" \
+    || die "Не удалось скачать xterm.js"
+fetch_asset xterm.css ".xterm" \
+    "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" \
+    "https://unpkg.com/@xterm/xterm@5.5.0/css/xterm.css" \
+    || die "Не удалось скачать xterm.css"
+fetch_asset addon-fit.js "FitAddon" \
+    "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" \
+    "https://unpkg.com/@xterm/addon-fit@0.10.0/lib/addon-fit.js" \
+    || die "Не удалось скачать addon-fit.js"
+
+chroot_exec env $UVENV uv venv --seed --python 3.12 /opt/playerok-hub/venv \
+    || die "Не удалось создать venv панели"
+log "Ставлю зависимости панели"
+chroot_exec env $UVENV uv pip install \
+    --python /opt/playerok-hub/venv/bin/python \
+    fastapi "uvicorn[standard]" httpx \
+    || die "Зависимости панели не установились"
+chroot_exec /opt/playerok-hub/venv/bin/python -c \
+    "import fastapi, uvicorn, httpx, websockets; print('hub deps ok')" \
+    || die "Проверка панели не прошла"
+ok "Веб-панель готова"
+
+# ── 10. overlay (скрипты, сервисы, run.sh) ──────────────────
+log "Устанавливаю скрипты и systemd-сервисы"
+cp -a "$HERE/overlay/." "$MNT/"
+for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun pluniversal; do
+    [ -e "$MNT/usr/local/bin/$f" ] && chmod +x "$MNT/usr/local/bin/$f"
+done
+chmod +x "$MNT/root/playerokuniversal/run.sh"
+
+# Права: файлы из Windows (drvfs) приходят с режимом 0777.
+chmod 644 "$MNT"/etc/systemd/system/playerok*.service 2>/dev/null || true
+chmod 644 "$MNT"/etc/sysctl.d/*.conf 2>/dev/null || true
+find "$MNT/root/playerokuniversal" -xdev ! -type l -exec chmod go-w {} + 2>/dev/null || true
+find "$MNT/opt/playerok-hub" -xdev ! -type l -exec chmod go-w {} + 2>/dev/null || true
+chmod 644 "$MNT/opt/playerok-hub/app.py" "$MNT"/opt/playerok-hub/static/*.html \
+          "$MNT"/opt/playerok-hub/static/*.js "$MNT"/opt/playerok-hub/static/*.css \
+          "$MNT"/opt/playerok-hub/static/vendor/* 2>/dev/null || true
+chmod 644 "$MNT/etc/motd" 2>/dev/null || true
+
+# ── 11. конфигурация системы ────────────────────────────────
+log "Настраиваю систему"
+echo "$HOSTNAME_OS" > "$MNT/etc/hostname"
+if grep -q '^127\.0\.1\.1' "$MNT/etc/hosts"; then
+    sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$HOSTNAME_OS/" "$MNT/etc/hosts"
+else
+    printf '127.0.1.1\t%s\n' "$HOSTNAME_OS" >> "$MNT/etc/hosts"
+fi
+
+ln -sf "/usr/share/zoneinfo/$TZ_NAME" "$MNT/etc/localtime"
+echo "$TZ_NAME" > "$MNT/etc/timezone"
+
+if [ -n "$WIFI_COUNTRY" ] && [ "$WIFI_COUNTRY" != "-" ]; then
+    echo "options cfg80211 ieee80211_regdom=$WIFI_COUNTRY" > "$MNT/etc/modprobe.d/playerok-regdom.conf"
+fi
+
+mkdir -p "$MNT/etc/playerok-hub"
+chmod 700 "$MNT/etc/playerok-hub"
+printf '%s\n' "$SECRET" > "$MNT/etc/playerok-hub/secret"
+chmod 600 "$MNT/etc/playerok-hub/secret"
+if [ -n "$PASSWORD" ]; then
+    printf '%s\n' "$PASSWORD" > "$MNT/etc/playerok-hub/pass"
+    chmod 600 "$MNT/etc/playerok-hub/pass"
+fi
+printf '%s\n' "$OS_VERSION" > "$MNT/etc/playerok-os-version"
+
+# пользователь pi
+GRPLIST=$(chroot_exec bash -c 'g=""; for x in sudo adm dialout cdrom audio video plugdev games users input netdev gpio i2c spi; do getent group "$x" >/dev/null && g="$g,$x"; done; echo "${g#,}"')
+if chroot_exec id pi >/dev/null 2>&1; then
+    :
+else
+    chroot_exec useradd -m -s /bin/bash -G "$GRPLIST" pi || die "Не удалось создать пользователя pi"
+fi
+# В образах Raspberry Pi OS пользователь pi — заглушка с /usr/sbin/nologin.
+chroot_exec usermod -s /bin/bash pi
+chroot_exec usermod -aG "$GRPLIST" pi 2>/dev/null || true
+chroot_exec bash -c '[ -d /home/pi ] || cp -a /etc/skel /home/pi'
+chroot_exec chown -R pi:pi /home/pi 2>/dev/null || true
+if [ -n "$PASSWORD" ]; then
+    echo "pi:$PASSWORD" | chroot_exec chpasswd
+else
+    # Публичная сборка: пароль задаст playerok-firstrun при первом запуске.
+    chroot_exec passwd -l pi >/dev/null 2>&1 || true
+fi
+echo 'pi ALL=(ALL) NOPASSWD:ALL' > "$MNT/etc/sudoers.d/010_pi-nopasswd"
+chmod 440 "$MNT/etc/sudoers.d/010_pi-nopasswd"
+
+# SSH
+mkdir -p "$MNT/etc/ssh/sshd_config.d"
+cat > "$MNT/etc/ssh/sshd_config.d/10-playerok.conf" <<'EOF'
+PasswordAuthentication yes
+PermitRootLogin no
+EOF
+touch "$MNT/boot/firmware/ssh"
+rm -f "$MNT"/etc/ssh/ssh_host_*
+chroot_exec systemctl enable ssh >/dev/null 2>&1 || warn "ssh enable не сработал"
+
+# сервисы
+SERVICES="playerok-firstrun.service playerok-hub.service playerok-firstnet.service playerokuniversal.service avahi-daemon.service"
+[ -f "$MNT/etc/systemd/system/playerok-router.service" ] && SERVICES="$SERVICES playerok-router.service"
+chroot_exec systemctl enable $SERVICES \
+    >/dev/null 2>&1 || die "Не удалось включить сервисы"
+# Стандартный мастер первого запуска не нужен: пользователь pi уже создан.
+chroot_exec systemctl disable userconfig.service >/dev/null 2>&1 || true
+for svc in playerok-firstrun playerok-hub playerok-firstnet playerokuniversal ssh; do
+    chroot_exec systemctl is-enabled "$svc" >/dev/null 2>&1 || warn "сервис $svc не включён"
+done
+if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
+    chroot_exec systemctl is-enabled playerok-router >/dev/null 2>&1 || warn "сервис playerok-router не включён"
+fi
+
+# motd
+ROUTER_MOTD=""
+if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
+    ROUTER_MOTD="  Кабель в Ethernet: режим роутера (Wi-Fi = точка доступа)"
+fi
+cat > "$MNT/etc/motd" <<EOF
+
+  Playerok OS  ·  Raspberry Pi 3
+  ────────────────────────────────────────────
+  Веб-панель:  http://playerok-os.local  (или IP)
+  Пароль:      в PLAYEROK-PASSWORD.txt (создаётся при первом запуске)
+  Управление:  pluniversal status | log | setup | update
+  Wi-Fi без сети: точка доступа PlayerokOS / playerok1234
+                  панель http://10.42.0.1
+${ROUTER_MOTD}
+
+EOF
+
+# файл с паролем на загрузочном разделе (только для сборки с заданным паролем;
+# в публичной сборке его создаёт playerok-firstrun при первом запуске)
+if [ -n "$PASSWORD" ]; then
+cat > "$MNT/boot/firmware/PLAYEROK-PASSWORD.txt" <<EOF
+Playerok OS — данные доступа
+====================================
+
+Пароль веб-панели:  $PASSWORD
+Пользователь SSH:   pi
+Пароль SSH:         $PASSWORD
+
+Веб-панель:         http://playerok-os.local  (или http://<IP-адрес>)
+Терминал и настройка Wi-Fi — в панели.
+
+Если Wi-Fi не настроен, после включения поднимется точка доступа:
+    SSID:     PlayerokOS
+    Пароль:   playerok1234
+    Панель:   http://10.42.0.1
+
+Смените пароль в панели («Сменить пароль»).
+EOF
+fi
+
+# ── 11.5 проверка ───────────────────────────────────────────
+log "Проверяю образ"
+for f in /root/playerokuniversal/bot.py /root/playerokuniversal/run.sh \
+         /opt/playerok-hub/app.py /opt/playerok-hub/static/vendor/xterm.js \
+         /etc/systemd/system/playerok-hub.service /etc/systemd/system/playerokuniversal.service \
+         /etc/systemd/system/playerok-firstrun.service /usr/local/bin/playerok-firstrun \
+         /usr/local/bin/pluniversal /usr/local/bin/playerok-hotspot \
+         /etc/playerok-os-version; do
+    [ -e "$MNT$f" ] || die "В образе отсутствует $f"
+done
+chroot_exec /root/playerokuniversal/venv/bin/python -m py_compile /root/playerokuniversal/bot.py \
+    || die "bot.py не компилируется"
+chroot_exec python3 -m py_compile /usr/local/bin/playerok-firstrun \
+    || die "playerok-firstrun не компилируется"
+chroot_exec rm -rf /usr/local/bin/__pycache__
+chroot_exec /opt/playerok-hub/venv/bin/python -c "import sys; sys.path.insert(0, '/opt/playerok-hub'); import app; print('hub import ok')" \
+    || die "hub/app.py не импортируется"
+chroot_exec systemctl is-enabled playerok-hub.service >/dev/null || die "playerok-hub не включён"
+chroot_exec systemctl is-enabled playerokuniversal.service >/dev/null || die "playerokuniversal не включён"
+chroot_exec systemctl is-enabled playerok-firstrun.service >/dev/null || die "playerok-firstrun не включён"
+if [ -f "$MNT/root/playerokuniversal/bot_settings/config.json" ]; then
+    if chroot_exec /root/playerokuniversal/venv/bin/python - <<'PYTOKEN'
+import json
+c = json.load(open('/root/playerokuniversal/bot_settings/config.json', encoding='utf-8'))
+tok = str(c.get('telegram', {}).get('api', {}).get('token', '')).strip()
+print('bot token in image:', bool(tok))
+raise SystemExit(0 if tok else 1)
+PYTOKEN
+    then
+        ok "Токен Telegram вшит — бот запустится сам"
+    else
+        warn "Токен Telegram не найден — бот потребует настройку"
+    fi
+fi
+ok "Образ проверен"
+
+# ── 12. чистка ──────────────────────────────────────────────
+log "Чищу образ"
+chroot_exec apt-get clean >/dev/null 2>&1 || true
+rm -rf "$MNT/var/lib/apt/lists"/* "$MNT/root/.cache/uv" "$MNT/root/.cache/pip"
+rm -rf "$MNT/var/log/journal"/* "$MNT/var/cache/apt/archives"/*.deb
+find "$MNT/var/log" -type f -size +2M -delete 2>/dev/null || true
+rm -f "$MNT/usr/bin/qemu-aarch64-static" "$MNT/usr/sbin/policy-rc.d"
+rm -f "$MNT"/etc/ssh/ssh_host_*
+rm -f "$MNT/etc/machine-id"
+rm -f "$MNT/root/.bash_history" "$MNT/home/pi/.bash_history"
+rm -f "$WORK/qemu-static.tmp"
+chmod 755 "$MNT/root/playerokuniversal/run.sh" "$MNT/usr/local/bin/"*
+
+rm -f "$MNT/etc/resolv.conf"
+if [ -n "$RESOLV_TARGET" ]; then
+    ln -sf "$RESOLV_TARGET" "$MNT/etc/resolv.conf"
+else
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$MNT/etc/resolv.conf"
+fi
+
+if [ -n "$PASSWORD" ]; then
+    echo "$PASSWORD" > "$OUT/PLAYEROK-PASSWORD.txt"
+    chmod 600 "$OUT/PLAYEROK-PASSWORD.txt"
+else
+    rm -f "$OUT/PLAYEROK-PASSWORD.txt"
+fi
+
+# ── 13. размонтирование ─────────────────────────────────────
+log "Завершаю работу с образом"
+sync
+umount "$MNT/boot/firmware" 2>/dev/null || umount -l "$MNT/boot/firmware" 2>/dev/null || true
+umount -R "$MNT/dev" 2>/dev/null || true
+umount "$MNT/proc" 2>/dev/null || true
+umount -R "$MNT/sys" 2>/dev/null || umount -l -R "$MNT/sys" 2>/dev/null || true
+umount -R "$MNT" 2>/dev/null || umount -l -R "$MNT" 2>/dev/null || true
+mountpoint -q "$MNT" && die "Не удалось размонтировать образ"
+e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
+losetup -d "$LOOP"
+LOOP=""
+
+# ── 14. упаковка ────────────────────────────────────────────
+SHA_IMG=$(sha256sum "$IMG" | awk '{print $1}')
+IMG_SIZE=$(stat -c %s "$IMG")
+if [ "$COMPRESS" = "1" ]; then
+    log "Сжимаю образ (xz, это долго)"
+    xz -T2 -6 -k -f "$IMG"
+    FINAL="$OUT/playerok-os-pi3-arm64-v${OS_VERSION}.img.xz"
+    mv -f "$IMG.xz" "$FINAL"
+    SHA=$(sha256sum "$FINAL" | awk '{print $1}')
+else
+    FINAL="$OUT/playerok-os-pi3-arm64-v${OS_VERSION}.img"
+    mv -f "$IMG" "$FINAL"
+    SHA="$SHA_IMG"
+fi
+SIZE=$(du -h "$FINAL" | cut -f1)
+rm -f "$IMG"
+
+cat > "$OUT/BUILD-INFO.txt" <<EOF
+Playerok OS для Raspberry Pi 3 (arm64)
+Версия: $OS_VERSION
+Собрано: $(date -Is)
+Базовый образ: $(basename "$IMG_URL")
+Файл: $(basename "$FINAL")  ($SIZE)
+sha256: $SHA
+Размер образа (несжатый): $IMG_SIZE
+Пользователь SSH: pi
+Пароль: задаётся при первом запуске (PLAYEROK-PASSWORD.txt на SD)
+Веб-панель: http://playerok-os.local
+EOF
+if [ -n "$PASSWORD" ]; then
+    echo "Пароль панели и SSH: $PASSWORD" >> "$OUT/BUILD-INFO.txt"
+fi
+
+if [ -n "$DEST" ] && [ "$DEST" != "$(realpath -m "$OUT" 2>/dev/null || echo "$OUT")" ]; then
+    log "Копирую результат в $DEST"
+    mkdir -p "$DEST"
+    cp -f "$FINAL" "$DEST/"
+    cp -f "$OUT/BUILD-INFO.txt" "$DEST/"
+    [ -f "$OUT/PLAYEROK-PASSWORD.txt" ] && cp -f "$OUT/PLAYEROK-PASSWORD.txt" "$DEST/" || true
+fi
+
+echo ""
+echo -e "  ${G}${B}Готово!${N}"
+echo -e "  Образ:  $FINAL  ($SIZE)"
+echo -e "  sha256: $SHA"
+if [ -n "$PASSWORD" ]; then
+    echo -e "  Пароль панели/SSH: ${B}$PASSWORD${N}  (также в PLAYEROK-PASSWORD.txt)"
+else
+    echo -e "  Пароль: задаётся при первом запуске и пишется в PLAYEROK-PASSWORD.txt на SD"
+fi
+echo -e "  Запись на SD: Raspberry Pi Imager → Use custom → выбрать $(basename "$FINAL")"
+echo ""
