@@ -19,7 +19,7 @@ async function api(path, opts) {
   });
   let body = null;
   try { body = await res.json(); } catch (e) { body = null; }
-  if (res.status === 401) { showLogin(); throw Object.assign(new Error("unauthorized"), { status: 401 }); }
+  if (res.status === 401 && !path.startsWith("/api/login") && path !== "/api/password") { showLogin(); throw Object.assign(new Error("Сессия истекла — войдите снова"), { status: 401 }); }
   if (!res.ok) {
     const msg = (body && (body.detail || body.message)) || res.statusText || "Ошибка";
     throw Object.assign(new Error(msg), { status: res.status, body });
@@ -30,15 +30,20 @@ async function api(path, opts) {
 /* ── auth ─────────────────────────────────────────────────────────── */
 
 function showLogin() {
+  $("splash").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("app").classList.add("hidden");
+  state.authed = false;
   stopPolling();
 }
 
 function showApp() {
+  $("splash").classList.add("hidden");
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
+  state.authed = true;
   startPolling();
+  requestAnimationFrame(moveInk);
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -52,6 +57,7 @@ $("login-form").addEventListener("submit", async (e) => {
     await refreshBot();
   } catch (err) {
     $("login-error").textContent = err.message || "Не удалось войти";
+    const lc = $("login-form"); lc.classList.remove("shake"); void lc.offsetWidth; lc.classList.add("shake");
   }
 });
 
@@ -71,13 +77,20 @@ function switchTab(name) {
   state.tab = name;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
+  moveInk();
+  document.body.classList.toggle("on-term", name === "term");
+  if (name !== "term") document.body.classList.remove("kbd");
   if (name === "term") {
-    setTimeout(() => { initTerminal(); fitTerminal(); }, 30);
+    setTimeout(() => { initTerminal(); if (state.term && !state.ws) connectTerminal(); fitTerminal(); }, 30);
   } else if (name === "bot") {
     refreshBot();
     refreshLogs();
   } else if (name === "wifi") {
     refreshStatus();
+  } else if (name === "files") {
+    if (typeof fmLoad === "function") fmLoad(fm.path);
+  } else if (name === "code") {
+    if (typeof codeInit === "function") codeInit();
   }
 }
 
@@ -91,9 +104,13 @@ function fmtUptime(sec) {
   return `${m} мин`;
 }
 
-function setBar(el, pct) {
-  el.style.width = Math.max(0, Math.min(100, pct)) + "%";
-  el.className = pct > 90 ? "hot" : pct > 70 ? "warn" : "";
+const RC = 2 * Math.PI * 34;
+function gauge(k, pct, text, sub) {
+  pct = Math.max(0, Math.min(100, pct || 0));
+  $("ov-" + k + "-ring").style.strokeDashoffset = RC * (1 - pct / 100);
+  $("g-" + k).dataset.lv = pct > 90 ? "hot" : pct > 70 ? "warn" : "ok";
+  $("ov-" + k).textContent = text;
+  if (sub != null) $("ov-" + k + "-sub").textContent = sub;
 }
 
 function renderStatus(s) {
@@ -112,22 +129,27 @@ function renderStatus(s) {
   $("ov-net").textContent = w.online ? "есть" : "нет";
   $("ov-net").className = "big " + (w.online ? "good" : "bad");
   $("ov-net-sub").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
+  $("c-bot").classList.toggle("ok", !!b.active); $("c-bot").classList.toggle("bad", !b.active);
+  $("c-net").classList.toggle("ok", !!w.online); $("c-net").classList.toggle("bad", !w.online);
 
-  $("ov-cpu").textContent = (sys.cpu_percent ?? 0) + "%";
-  setBar($("ov-cpu-bar"), sys.cpu_percent ?? 0);
+  const cpu = sys.cpu_percent ?? 0;
+  gauge("cpu", cpu, Math.round(cpu) + "%");
 
   const mem = sys.mem || { total_mb: 0, used_mb: 0, percent: 0 };
-  $("ov-mem").textContent = mem.used_mb + " / " + mem.total_mb + " МБ";
-  setBar($("ov-mem-bar"), mem.percent);
+  gauge("mem", mem.percent, Math.round(mem.percent) + "%", mem.used_mb + " / " + mem.total_mb + " МБ");
 
   const disk = sys.disk || { percent: 0, used_gb: 0, total_gb: 0 };
-  $("ov-disk").textContent = disk.used_gb + " / " + disk.total_gb + " ГБ";
-  setBar($("ov-disk-bar"), disk.percent);
+  gauge("disk", disk.percent, Math.round(disk.percent) + "%", disk.used_gb + " / " + disk.total_gb + " ГБ");
 
-  $("ov-temp").textContent = sys.temp == null ? "—" : sys.temp + " °C";
+  gauge("temp", sys.temp == null ? 0 : (sys.temp - 30) / 55 * 100, sys.temp == null ? "—" : Math.round(sys.temp) + "°");
   $("ov-uptime").textContent = "включён: " + fmtUptime(s.uptime);
 
   $("ov-url").textContent = location.origin;
+  const tun = s.tunnel || "", tunEl = $("ov-tunnel");
+  if (tunEl) {
+    if (tun) tunEl.innerHTML = '<a href="' + escapeHtml(tun) + '" target="_blank" rel="noopener">' + escapeHtml(tun) + "</a>";
+    else tunEl.textContent = "не запущен";
+  }
   $("ov-wifi").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
   $("ov-ip").textContent = w.ip || "—";
   $("ov-host").textContent = s.hostname || "—";
@@ -251,9 +273,10 @@ function renderNetworks(list) {
   const box = $("wifi-list");
   if (!list.length) { box.innerHTML = '<div class="muted">Сети не найдены</div>'; return; }
   box.innerHTML = "";
-  list.forEach((n) => {
+  list.forEach((n, i) => {
     const row = document.createElement("div");
     row.className = "net";
+    row.style.setProperty("--i", Math.min(i, 12));
     row.innerHTML =
       '<div><div class="name">' + escapeHtml(n.ssid) + "</div>" +
       '<div class="sig">' + signalBars(n.signal) + " " + n.signal + "%</div></div>" +
@@ -331,9 +354,9 @@ function initTerminal() {
   }
   const term = new Terminal({
     cursorBlink: true,
-    fontSize: 14,
+    fontSize: matchMedia("(max-width: 760px)").matches ? 13 : 14,
     fontFamily: '"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
-    theme: { background: "#0a0f15", foreground: "#dbe6ef", cursor: "#35d6a4", selectionBackground: "#2a3a4a" },
+    theme: { background: "#070b10", foreground: "#dbe6ef", cursor: "#35d6a4", selectionBackground: "#2a3a4a" },
     scrollback: 4000,
   });
   const fit = new window.FitAddon.FitAddon();
@@ -342,9 +365,10 @@ function initTerminal() {
   state.term = term;
   state.fit = fit;
   fitTerminal();
-  term.onData((d) => sendTerm({ t: "i", d }));
+  term.onData((d) => sendTerm({ t: "i", d: ctrlMap(d) }));
   connectTerminal();
-  window.addEventListener("resize", () => { if (state.tab === "term") fitTerminal(); });
+  const refit = () => { if (state.tab === "term") fitTerminal(); };
+  if (window.ResizeObserver) new ResizeObserver(refit).observe($("terminal")); else window.addEventListener("resize", refit);
 }
 
 function fitTerminal() {
@@ -361,10 +385,11 @@ function connectTerminal() {
   const ws = new WebSocket(proto + "://" + location.host + "/ws/term");
   ws.binaryType = "arraybuffer";
   state.ws = ws;
-  ws.onopen = () => { fitTerminal(); };
+  ws.onopen = () => { termDot(true); fitTerminal(); };
   ws.onmessage = (ev) => { if (state.term) state.term.write(new Uint8Array(ev.data)); };
   ws.onclose = () => {
     if (state.ws !== ws) return;
+    termDot(false);
     if (state.term) state.term.write("\r\n\x1b[31m[соединение закрыто, переподключение…]\x1b[0m\r\n");
     setTimeout(() => { if (state.ws === ws || !state.ws) connectTerminal(); }, 2500);
   };
@@ -388,6 +413,88 @@ function startPolling() {
 function stopPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = null;
+}
+
+/* ── интерфейс: анимации, телефон, экранные клавиши ──────────────── */
+
+function moveInk() {
+  const a = document.querySelector("#tabs .tab.active"), ink = $("ink");
+  if (!a || !ink) return;
+  ink.style.width = a.offsetWidth + "px";
+  ink.style.transform = "translateX(" + a.offsetLeft + "px)";
+}
+window.addEventListener("resize", moveInk);
+
+function termDot(on) { $("term-dot").classList.toggle("on", !!on); }
+
+function ctrlMap(d) {
+  if (!state.ctrl || d.length !== 1) return d;
+  state.ctrl = false;
+  document.querySelector('#term-keys [data-k="ctrl"]').classList.remove("on");
+  const c = d.toUpperCase().charCodeAt(0);
+  return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : d;
+}
+
+const SEQ = { esc: "\x1b", tab: "\t", cc: "\x03", up: "A", down: "B", right: "C", left: "D" };
+$("term-keys").addEventListener("mousedown", (e) => e.preventDefault());
+$("term-keys").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const k = b.dataset.k;
+  if (k === "ctrl") {
+    state.ctrl = !state.ctrl;
+    b.classList.toggle("on", state.ctrl);
+  } else if (["up", "down", "left", "right"].includes(k)) {
+    const app = state.term && state.term.modes && state.term.modes.applicationCursorKeysMode;
+    sendTerm({ t: "i", d: (app ? "\x1bO" : "\x1b[") + SEQ[k] });
+  } else if (SEQ[k]) {
+    sendTerm({ t: "i", d: SEQ[k] });
+  } else if (b.dataset.c) {
+    sendTerm({ t: "i", d: b.dataset.c });
+  }
+  if (state.term) state.term.focus();
+});
+
+// подсветка карточки за курсором (только на устройствах с мышью)
+if (matchMedia("(hover: hover)").matches) {
+  document.addEventListener("pointermove", (e) => {
+    const c = e.target.closest && e.target.closest(".card");
+    if (!c) return;
+    const r = c.getBoundingClientRect();
+    c.style.setProperty("--mx", e.clientX - r.left + "px");
+    c.style.setProperty("--my", e.clientY - r.top + "px");
+  });
+}
+
+// волна на кнопках
+document.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest && e.target.closest(".btn");
+  if (!b) return;
+  const r = b.getBoundingClientRect(), s = document.createElement("span");
+  s.className = "rip";
+  s.style.left = e.clientX - r.left + "px";
+  s.style.top = e.clientY - r.top + "px";
+  b.appendChild(s);
+  setTimeout(() => s.remove(), 600);
+});
+
+// не опрашиваем сервер, пока вкладка в фоне (экономит батарею телефона)
+document.addEventListener("visibilitychange", () => {
+  if (!state.authed) return;
+  if (document.hidden) stopPolling(); else { refreshStatus(); startPolling(); }
+});
+
+// экранная клавиатура на телефоне: терминал занимает всё свободное место
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const upd = () => {
+    const kb = vv.scale < 1.02 && window.innerHeight - vv.height > 120 && state.tab === "term";
+    document.body.classList.toggle("kbd", kb);
+    document.documentElement.style.setProperty("--vh", kb ? vv.height + "px" : "100dvh");
+    if (kb) window.scrollTo(0, 0);
+  };
+  vv.addEventListener("resize", upd);
+  vv.addEventListener("scroll", upd);
 }
 
 /* ── boot ─────────────────────────────────────────────────────────── */

@@ -17,6 +17,8 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
+import tempfile
 import termios
 import threading
 import time
@@ -25,7 +27,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 BASE = Path(__file__).resolve().parent
@@ -37,18 +39,32 @@ BOT_CONFIG = BOT_DIR / "bot_settings" / "config.json"
 BOT_SERVICE = "playerokuniversal"
 HOTSPOT_CON = "PlayerokOS"
 HOTSPOT_SCRIPT = "/usr/local/bin/playerok-hotspot"
+TUNNEL_FILE = Path(os.environ.get("PLAYEROK_TUNNEL_FILE", "/etc/playerok-tunnel.url"))
+TUNNEL_SERVICE = "playerok-cloudflared"
+CODE_ROOT = Path(os.environ.get("PLAYEROK_HUB_ROOT", "/opt/playerok-hub"))
+CODE_FILES = [
+    ("app.py", "Python — сервер и API панели"),
+    ("static/index.html", "HTML — разметка интерфейса"),
+    ("static/app.js", "JS — логика интерфейса"),
+    ("static/files.js", "JS — файловый менеджер"),
+    ("static/code.js", "JS — редактор кода"),
+    ("static/style.css", "CSS — оформление"),
+]
+CODE_EXT = {".py", ".html", ".js", ".css", ".json", ".txt", ".md", ".sh", ".service", ".conf", ".env"}
+CODE_MAX = 512 * 1024
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
-def run(cmd, timeout=20, input_text=None):
+def run(cmd, timeout=20, input_text=None, cwd=None):
     """Run a command, never raise. Returns (rc, stdout, stderr)."""
     try:
         p = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,
-            input=input_text, env={**os.environ, "LANG": "C.UTF-8"},
+            input=input_text, cwd=cwd,
+            env={**os.environ, "LANG": "C.UTF-8"},
         )
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -171,6 +187,17 @@ def bot_state() -> dict:
         "proxy": proxy,
         "custom_api_url": api_url,
     }
+
+
+def tunnel_url() -> str:
+    """Внешний адрес панели (Cloudflare quick tunnel). Меняется при перезапуске."""
+    url = read_file(TUNNEL_FILE).strip()
+    if not url.startswith("https://"):
+        rc, out, _ = run(
+            ["journalctl", "-u", TUNNEL_SERVICE, "--no-pager", "-n", "300"], timeout=10)
+        found = re.findall(r"https://[a-z0-9-]+\.trycloudflare\.com", out or "")
+        url = found[-1] if found else ""
+    return url if re.fullmatch(r"https://[A-Za-z0-9.\-]+", url) else ""
 
 
 # ── network ────────────────────────────────────────────────────────────────
@@ -403,6 +430,7 @@ async def api_status(_=Depends(require_auth)):
         "uptime": uptime_seconds(),
         "bot": bot,
         "wifi": wifi,
+        "tunnel": await asyncio.to_thread(tunnel_url),
         "system": {
             "cpu_percent": stats["cpu"],
             "mem": stats["mem"],
@@ -655,6 +683,295 @@ async def ws_term(ws: WebSocket):
             pass
 
 
+# ── файловый менеджер ──────────────────────────────────────────────────────
+
+import errno  # noqa: E402
+
+FS_MAX_ITEMS = 3000
+
+
+def fs_path(raw) -> str:
+    raw = str(raw or "").strip()
+    if not raw:
+        raw = "/root" if os.path.isdir("/root") else "/"
+    if not raw.startswith("/") or "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Нужен абсолютный путь")
+    return os.path.normpath(raw)
+
+
+def fs_name(raw) -> str:
+    name = str(raw or "").strip()
+    if not name or "/" in name or "\\" in name or "\x00" in name or name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Некорректное имя")
+    return name
+
+
+def fs_error(e: OSError) -> HTTPException:
+    if e.errno == errno.ENOSPC:
+        return HTTPException(status_code=507, detail="Недостаточно места на диске")
+    if e.errno in (errno.EACCES, errno.EPERM):
+        return HTTPException(status_code=403, detail="Нет доступа")
+    if e.errno == errno.ENOENT:
+        return HTTPException(status_code=404, detail="Не найдено")
+    return HTTPException(status_code=400, detail=e.strerror or "Ошибка файловой системы")
+
+
+async def fs_json(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="bad request")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="bad request")
+    return data
+
+
+def _fs_list(p: str) -> list:
+    items = []
+    with os.scandir(p) as it:
+        for i, e in enumerate(it):
+            if i >= FS_MAX_ITEMS:
+                break
+            try:
+                try:
+                    st = e.stat()
+                except OSError:
+                    st = e.stat(follow_symlinks=False)
+                is_dir = e.is_dir()
+                items.append({"name": e.name, "dir": is_dir, "link": e.is_symlink(),
+                              "size": 0 if is_dir else st.st_size, "mtime": int(st.st_mtime)})
+            except OSError:
+                items.append({"name": e.name, "dir": False, "link": False, "size": 0, "mtime": 0})
+    items.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+    return items
+
+
+@app.get("/api/fs/list")
+async def api_fs_list(path: str = "", _=Depends(require_auth)):
+    p = fs_path(path)
+    try:
+        items = await asyncio.to_thread(_fs_list, p)
+    except NotADirectoryError:
+        raise HTTPException(status_code=400, detail="Это не папка")
+    except OSError as e:
+        raise fs_error(e)
+    try:
+        free = shutil.disk_usage(p).free
+    except OSError:
+        free = None
+    return {"path": p, "parent": os.path.dirname(p) if p != "/" else None, "items": items, "free": free}
+
+
+@app.get("/api/fs/download")
+async def api_fs_download(path: str, _=Depends(require_auth)):
+    p = fs_path(path)
+    if not os.path.isfile(p):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    if not os.access(p, os.R_OK):
+        raise HTTPException(status_code=403, detail="Нет доступа")
+    return FileResponse(p, filename=os.path.basename(p))
+
+
+@app.post("/api/fs/mkdir")
+async def api_fs_mkdir(request: Request, _=Depends(require_auth)):
+    data = await fs_json(request)
+    target = os.path.join(fs_path(data.get("path")), fs_name(data.get("name")))
+    try:
+        await asyncio.to_thread(os.mkdir, target)
+    except FileExistsError:
+        raise HTTPException(status_code=409, detail="Такое имя уже есть")
+    except OSError as e:
+        raise fs_error(e)
+    return {"ok": True}
+
+
+@app.post("/api/fs/rename")
+async def api_fs_rename(request: Request, _=Depends(require_auth)):
+    data = await fs_json(request)
+    src = fs_path(data.get("path"))
+    if src == "/":
+        raise HTTPException(status_code=400, detail="Корень переименовать нельзя")
+    dst = os.path.join(os.path.dirname(src), fs_name(data.get("name")))
+    if os.path.lexists(dst):
+        raise HTTPException(status_code=409, detail="Такое имя уже есть")
+    try:
+        await asyncio.to_thread(os.rename, src, dst)
+    except OSError as e:
+        raise fs_error(e)
+    return {"ok": True}
+
+
+def _fs_remove(p: str) -> None:
+    if os.path.islink(p) or not os.path.isdir(p):
+        os.unlink(p)
+    else:
+        shutil.rmtree(p)
+
+
+@app.post("/api/fs/delete")
+async def api_fs_delete(request: Request, _=Depends(require_auth)):
+    data = await fs_json(request)
+    p = fs_path(data.get("path"))
+    if p == "/":
+        raise HTTPException(status_code=400, detail="Корень удалить нельзя")
+    try:
+        await asyncio.to_thread(_fs_remove, p)
+    except OSError as e:
+        raise fs_error(e)
+    return {"ok": True}
+
+
+# Загрузка: «сырое» тело запроса (PUT), без multipart — не нужны доп. пакеты.
+@app.put("/api/fs/upload")
+async def api_fs_upload(request: Request, path: str, name: str, overwrite: int = 0, _=Depends(require_auth)):
+    d = fs_path(path)
+    dest = os.path.join(d, fs_name(name))
+    if not os.path.isdir(d):
+        raise HTTPException(status_code=404, detail="Папка не найдена")
+    if os.path.isdir(dest):
+        raise HTTPException(status_code=400, detail="Это имя занято папкой")
+    if os.path.lexists(dest) and not overwrite:
+        raise HTTPException(status_code=409, detail="Файл уже существует")
+    tmp = dest + ".part"
+    size = 0
+    try:
+        with open(tmp, "wb") as f:
+            async for chunk in request.stream():
+                await asyncio.to_thread(f.write, chunk)
+                size += len(chunk)
+        os.replace(tmp, dest)
+    except OSError as e:
+        raise fs_error(e)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return {"ok": True, "size": size}
+
+
+# ── редактор кода панели ───────────────────────────────────────────────────
+
+def code_path(raw) -> str:
+    """Разрешить только файлы панели (app.py и static/) и только текстовые."""
+    raw = str(raw or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Не указан файл")
+    p = raw if raw.startswith("/") else str(CODE_ROOT / raw)
+    p = os.path.realpath(p)
+    root = os.path.realpath(str(CODE_ROOT))
+    if not (p == root or p.startswith(root + os.sep)):
+        raise HTTPException(status_code=403, detail="Можно редактировать только файлы панели")
+    rel = os.path.relpath(p, root)
+    if rel.split(os.sep)[0] in ("venv", "__pycache__"):
+        raise HTTPException(status_code=403, detail="Эта папка не редактируется")
+    if os.path.splitext(p)[1].lower() not in CODE_EXT:
+        raise HTTPException(status_code=400, detail="Этот тип файла не поддерживается")
+    if not os.path.isfile(p):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    if os.path.getsize(p) > CODE_MAX:
+        raise HTTPException(status_code=413, detail="Файл слишком большой (макс. 512 КБ)")
+    return p
+
+
+def code_backup(p: str) -> None:
+    """Копия предыдущей версии в /opt/playerok-hub/.backups (не отдаётся наружу)."""
+    try:
+        rel = os.path.relpath(p, str(CODE_ROOT))
+        dst = CODE_ROOT / ".backups" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dst)
+    except OSError:
+        pass
+
+
+def code_check_python(source: str) -> None:
+    """Проверить, что app.py компилируется и импортируется в отдельной папке."""
+    tmpd = tempfile.mkdtemp(prefix="pl-hub-check-")
+    try:
+        app_file = Path(tmpd) / "app.py"
+        app_file.write_text(source, encoding="utf-8")
+        rc, out, err = run([sys.executable, "-m", "py_compile", str(app_file)], timeout=20)
+        if rc != 0:
+            msg = (err or out).strip().splitlines()[-1:]
+            raise HTTPException(status_code=400, detail="Синтаксическая ошибка: " + (" ".join(msg) or "py_compile"))
+        os.symlink(str(CODE_ROOT / "static"), str(Path(tmpd) / "static"))
+        rc, out, err = run(
+            [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import app; print('IMPORT_OK')"],
+            timeout=40, cwd=tmpd)
+        if rc != 0 or "IMPORT_OK" not in out:
+            msg = (err or out).strip().splitlines()[-3:]
+            raise HTTPException(status_code=400, detail="app.py не импортируется: " + (" | ".join(msg) or "ошибка"))
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
+@app.get("/api/code/files")
+async def api_code_files(_=Depends(require_auth)):
+    return {"root": str(CODE_ROOT), "files": [
+        {"rel": rel, "path": str(CODE_ROOT / rel), "label": label}
+        for rel, label in CODE_FILES
+    ]}
+
+
+@app.get("/api/code/file")
+async def api_code_file(path: str, _=Depends(require_auth)):
+    p = code_path(path)
+    return {
+        "rel": os.path.relpath(p, str(CODE_ROOT)),
+        "path": p,
+        "content": read_file(p),
+        "size": os.path.getsize(p),
+        "mtime": int(os.path.getmtime(p)),
+    }
+
+
+@app.post("/api/code/save")
+async def api_code_save(request: Request, _=Depends(require_auth)):
+    data = await fs_json(request)
+    p = code_path(data.get("path"))
+    content = data.get("content")
+    if not isinstance(content, str):
+        raise HTTPException(status_code=400, detail="Нет содержимого файла")
+    if len(content.encode("utf-8")) > CODE_MAX:
+        raise HTTPException(status_code=413, detail="Файл слишком большой (макс. 512 КБ)")
+    if p.endswith(".py"):
+        await asyncio.to_thread(code_check_python, content)
+
+    st = os.stat(p)
+    code_backup(p)
+    tmp = p + ".edit-tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(tmp, st.st_mode & 0o777)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, p)
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise fs_error(e)
+    return {"ok": True, "needs_restart": p.endswith(".py"), "mtime": int(os.path.getmtime(p))}
+
+
+@app.post("/api/code/restart")
+async def api_code_restart(_=Depends(require_auth)):
+    # Ещё раз проверяем app.py перед перезапуском.
+    await asyncio.to_thread(code_check_python, read_file(str(CODE_ROOT / "app.py")))
+    rc, out, err = await asyncio.to_thread(
+        run, ["systemd-run", "--unit=playerok-hub-restart", "--on-active=2", "--collect",
+              "systemctl", "restart", "playerok-hub"], 15)
+    if rc != 0:
+        raise HTTPException(status_code=500, detail=(err or out).strip() or "systemd-run недоступен")
+    return {"ok": True, "delayed": 2}
+
+
 # ── static ─────────────────────────────────────────────────────────────────
 
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -663,6 +980,81 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 @app.get("/")
 async def index():
     return FileResponse(BASE / "static" / "index.html")
+
+
+@app.get("/go")
+async def go_page(request: Request):
+    """Локальная страница: показывает актуальный внешний адрес панели."""
+    if not cookie_ok(request.cookies.get("pl_session")):
+        return RedirectResponse("/", status_code=303)
+    url = await asyncio.to_thread(tunnel_url)
+    local = str(request.base_url).rstrip("/")
+    if url:
+        main = (f'<a class="addr" href="{url}" target="_blank" rel="noopener">{url}</a>'
+                '<div class="hint">Нажмите на адрес, чтобы открыть панель снаружи</div>')
+        copy_btn = '<button id="copy">Скопировать адрес</button>'
+    else:
+        main = '<div class="addr off">Туннель не запущен</div>'
+        copy_btn = ""
+    page = f"""<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070b10">
+<meta http-equiv="refresh" content="15">
+<title>Адрес Playerok OS</title>
+<style>
+:root{{--bg:#070b10;--card:#0e151d;--line:#1e2a37;--text:#dbe6ef;--muted:#8296a8;--accent:#35d6a4}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
+ background:radial-gradient(900px 500px at 20% -10%,rgba(53,214,164,.10),transparent 60%),
+            radial-gradient(700px 500px at 100% 10%,rgba(74,168,255,.10),transparent 55%),var(--bg);
+ color:var(--text);font:15px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif}}
+.card{{width:min(660px,100%);background:var(--card);border:1px solid var(--line);border-radius:18px;
+ padding:26px;box-shadow:0 24px 70px rgba(0,0,0,.45)}}
+.brand{{display:flex;align-items:center;gap:9px;font-size:15px;color:var(--muted);letter-spacing:.2px}}
+.brand i{{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}}
+.brand b{{color:var(--text)}}
+h1{{font-size:20px;margin:16px 0 4px;font-weight:650}}
+p.sub{{margin:0 0 18px;color:var(--muted);font-size:13.5px}}
+.addr{{display:block;font:600 clamp(15px,3.6vw,20px)/1.35 ui-monospace,"Cascadia Mono",Consolas,monospace;
+ color:var(--accent);text-decoration:none;word-break:break-all;padding:16px;border:1px solid var(--line);
+ border-radius:12px;background:#0a1118}}
+.addr:hover{{border-color:var(--accent)}}
+.addr.off{{color:var(--muted);font-weight:500;text-align:center}}
+.hint{{margin:10px 0 0;color:var(--muted);font-size:13px}}
+.row{{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center}}
+button{{appearance:none;border:1px solid var(--line);background:#111b25;color:var(--text);
+ padding:10px 16px;border-radius:10px;font:inherit;cursor:pointer}}
+button:hover{{border-color:var(--accent);color:var(--accent)}}
+.meta{{margin-top:20px;padding-top:16px;border-top:1px dashed var(--line);color:var(--muted);font-size:13px}}
+.meta b{{color:var(--text);font-weight:500;word-break:break-all}}
+.note{{margin-top:12px;color:var(--muted);font-size:12.5px;line-height:1.55}}
+</style></head><body>
+<div class="card">
+  <div class="brand"><i></i>Playerok <b>OS</b></div>
+  <h1>Внешний адрес панели</h1>
+  <p class="sub">Обновляется каждые 15 секунд. Адрес меняется после перезагрузки Pi.</p>
+  {main}
+  <div class="row">{copy_btn}<button onclick="location.reload()">Обновить</button></div>
+  <div class="meta">Локально панель: <b>{local}</b></div>
+  <div class="note">Страница обновляется автоматически. Если адрес сменился, откройте эту страницу заново.</div>
+</div>
+<script>
+const a = document.querySelector(".addr[href]");
+const b = document.getElementById("copy");
+if (a && b) b.addEventListener("click", async () => {{
+  const t = a.textContent;
+  try {{ await navigator.clipboard.writeText(t); b.textContent = "Скопировано"; }}
+  catch (e) {{
+    const s = document.createElement("textarea"); s.value = t; document.body.appendChild(s);
+    s.select(); try {{ document.execCommand("copy"); b.textContent = "Скопировано"; }} catch (_) {{}}
+    s.remove();
+  }}
+}});
+</script>
+</body></html>"""
+    return HTMLResponse(page)
 
 
 @app.get("/favicon.ico")
