@@ -1,0 +1,74 @@
+#!/bin/bash
+# playerok-tunnel-guard — следит за внешним адресом панели (Cloudflare quick tunnel).
+# Quick-туннели истекают на стороне Cloudflare: процесс cloudflared при этом остаётся
+# активным, но бесконечно переподключается с ошибкой «Tunnel not found», а старый URL
+# перестаёт открываться. Сторож замечает это, перезапускает службу и записывает новый
+# адрес в /etc/playerok-tunnel.url (панель, /go и Telegram-сторож читают этот файл).
+set -u
+
+URL_FILE="${PLAYEROK_TUNNEL_FILE:-/etc/playerok-tunnel.url}"
+LOG="${PLAYEROK_TUNNEL_LOG:-/var/log/playerok-cloudflared.log}"
+SVC="${PLAYEROK_TUNNEL_SERVICE:-playerok-cloudflared}"
+STATE="/run/playerok-tunnel-guard.fails"
+LOCK="/run/playerok-tunnel-guard.lock"
+PANEL="http://127.0.0.1/"
+
+log() { echo "$(date -Is) $*"; }
+
+exec 9>"$LOCK" 2>/dev/null || exit 0
+flock -n 9 || exit 0
+
+new_url() {
+    grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$LOG" 2>/dev/null | tail -1
+}
+
+restart_tunnel() {
+    log "restarting $SVC: $1"
+    systemctl restart "$SVC" || true
+    local u
+    for _ in $(seq 1 40); do
+        sleep 2
+        u="$(new_url)"
+        if [ -n "$u" ]; then
+            printf '%s\n' "$u" > "$URL_FILE"
+            log "new url: $u"
+            rm -f "$STATE"
+            return 0
+        fi
+    done
+    log "no new url after restart"
+    return 1
+}
+
+# Локальная панель не отвечает — проблема не в туннеле, не трогаем его.
+if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$PANEL" 2>/dev/null)" != "200" ]; then
+    log "panel is down locally, skip"
+    exit 0
+fi
+
+if ! systemctl is-active --quiet "$SVC"; then
+    restart_tunnel "service inactive"
+    exit 0
+fi
+
+url="$(tr -d '\r\n' < "$URL_FILE" 2>/dev/null || true)"
+# Туннель жив: Cloudflare отдаёт ответ с внешнего адреса.
+if [ -n "$url" ] && curl -fsS -o /dev/null --max-time 20 "$url/" 2>/dev/null; then
+    rm -f "$STATE"
+    exit 0
+fi
+
+# Внешний адрес не отвечает. Если Cloudflare прямо пишет, что туннель не найден,
+# ждать нечего — перезапускаем сразу. Иначе даём один шанс на сетевой сбой.
+if tail -n 200 "$LOG" 2>/dev/null | grep -q "Tunnel not found"; then
+    restart_tunnel "tunnel not found"
+    exit 0
+fi
+
+fails=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+echo "$fails" > "$STATE"
+log "tunnel check failed ($fails)"
+if [ "$fails" -ge 2 ]; then
+    restart_tunnel "url unreachable"
+fi
+exit 0

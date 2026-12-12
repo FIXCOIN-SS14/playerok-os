@@ -292,9 +292,18 @@ chroot_exec /opt/playerok-hub/venv/bin/python -c \
 ok "Веб-панель готова"
 
 # ── 10. overlay (скрипты, сервисы, run.sh) ──────────────────
+log "Ставлю cloudflared (arm64) для внешнего адреса панели"
+download https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64 \
+    "$WORK/cloudflared" || die "Не удалось скачать cloudflared"
+file "$WORK/cloudflared" | grep -q "ARM aarch64\|ARM64" \
+    || die "Скачанный cloudflared не для arm64"
+install -m 0755 "$WORK/cloudflared" "$MNT/usr/local/bin/cloudflared"
+ok "cloudflared установлен"
+
 log "Устанавливаю скрипты и systemd-сервисы"
 cp -a "$HERE/overlay/." "$MNT/"
-for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun pluniversal; do
+for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun pluniversal \
+         playerok-tunnel-guard; do
     [ -e "$MNT/usr/local/bin/$f" ] && chmod +x "$MNT/usr/local/bin/$f"
 done
 chmod +x "$MNT/root/playerokuniversal/run.sh"
@@ -369,6 +378,8 @@ chroot_exec systemctl enable ssh >/dev/null 2>&1 || warn "ssh enable не сра
 # сервисы
 SERVICES="playerok-firstrun.service playerok-hub.service playerok-firstnet.service playerokuniversal.service avahi-daemon.service"
 [ -f "$MNT/etc/systemd/system/playerok-router.service" ] && SERVICES="$SERVICES playerok-router.service"
+[ -f "$MNT/etc/systemd/system/playerok-cloudflared.service" ] && SERVICES="$SERVICES playerok-cloudflared.service"
+[ -f "$MNT/etc/systemd/system/playerok-tunnel-guard.timer" ] && SERVICES="$SERVICES playerok-tunnel-guard.timer"
 chroot_exec systemctl enable $SERVICES \
     >/dev/null 2>&1 || die "Не удалось включить сервисы"
 # Стандартный мастер первого запуска не нужен: пользователь pi уже создан.
@@ -379,6 +390,10 @@ done
 if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
     chroot_exec systemctl is-enabled playerok-router >/dev/null 2>&1 || warn "сервис playerok-router не включён"
 fi
+for svc in playerok-cloudflared playerok-tunnel-guard.timer; do
+    [ -f "$MNT/etc/systemd/system/$svc" ] || die "В образе нет юнита $svc"
+    chroot_exec systemctl is-enabled "$svc" >/dev/null 2>&1 || die "юнит $svc не включён"
+done
 
 # motd
 ROUTER_MOTD=""
@@ -428,6 +443,10 @@ for f in /root/playerokuniversal/bot.py /root/playerokuniversal/run.sh \
          /etc/systemd/system/playerok-hub.service /etc/systemd/system/playerokuniversal.service \
          /etc/systemd/system/playerok-firstrun.service /usr/local/bin/playerok-firstrun \
          /usr/local/bin/pluniversal /usr/local/bin/playerok-hotspot \
+         /usr/local/bin/cloudflared /usr/local/bin/playerok-tunnel-guard \
+         /etc/systemd/system/playerok-cloudflared.service \
+         /etc/systemd/system/playerok-tunnel-guard.service \
+         /etc/systemd/system/playerok-tunnel-guard.timer \
          /etc/playerok-os-version; do
     [ -e "$MNT$f" ] || die "В образе отсутствует $f"
 done

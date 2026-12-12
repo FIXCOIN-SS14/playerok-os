@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Playerok OS external tunnel and recover it if expired
+After=playerok-cloudflared.service systemd-networkd.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/playerok-tunnel-guard
+TimeoutStartSec=300

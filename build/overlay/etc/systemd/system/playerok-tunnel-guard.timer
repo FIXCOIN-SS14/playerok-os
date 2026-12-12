@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically check Playerok OS external tunnel
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=90s
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

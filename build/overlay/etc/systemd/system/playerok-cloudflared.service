@@ -1,0 +1,15 @@
+[Unit]
+Description=Cloudflare quick tunnel for Playerok OS panel
+After=network-online.target playerok-hub.service
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/bin/sh -c ': > /var/log/playerok-cloudflared.log'
+ExecStart=/usr/local/bin/cloudflared tunnel --url http://127.0.0.1:80 --no-autoupdate --logfile /var/log/playerok-cloudflared.log
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 80); do U=$(grep -o "https://[a-z0-9-]*[.]trycloudflare[.]com" /var/log/playerok-cloudflared.log 2>/dev/null | grep -v "://api[.]" | tail -1); [ -n "$U" ] && { echo "$U" > /etc/playerok-tunnel.url; exit 0; }; sleep 2; done'
+TimeoutStartSec=240
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
