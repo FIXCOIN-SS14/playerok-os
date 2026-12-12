@@ -6,6 +6,7 @@ Runs on the Raspberry Pi as root on port 80.
 """
 import asyncio
 import fcntl
+import glob
 import hashlib
 import hmac
 import json
@@ -41,10 +42,15 @@ HOTSPOT_CON = "PlayerokOS"
 HOTSPOT_SCRIPT = "/usr/local/bin/playerok-hotspot"
 TUNNEL_FILE = Path(os.environ.get("PLAYEROK_TUNNEL_FILE", "/etc/playerok-tunnel.url"))
 TUNNEL_SERVICE = "playerok-cloudflared"
+ROUTER_MODE_FILE = Path("/run/playerok-router/mode")
+ROUTER_CONF_DIR = Path("/etc/playerok-router")
+AP_SSID_DEFAULT = "PlayerokOS"
+AP_PASS_DEFAULT = "playerok1234"
 CODE_ROOT = Path(os.environ.get("PLAYEROK_HUB_ROOT", "/opt/playerok-hub"))
 CODE_FILES = [
     ("app.py", "Python — сервер и API панели"),
     ("static/index.html", "HTML — разметка интерфейса"),
+    ("static/router.html", "HTML — страница роутера"),
     ("static/app.js", "JS — логика интерфейса"),
     ("static/files.js", "JS — файловый менеджер"),
     ("static/code.js", "JS — редактор кода"),
@@ -53,7 +59,7 @@ CODE_FILES = [
 CODE_EXT = {".py", ".html", ".js", ".css", ".json", ".txt", ".md", ".sh", ".service", ".conf", ".env"}
 CODE_MAX = 512 * 1024
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -275,13 +281,270 @@ def active_wifi_connection() -> str:
     return ""
 
 
-def start_hotspot():
-    rc, out, err = run(["bash", HOTSPOT_SCRIPT], timeout=90)
+def start_hotspot(restart=False):
+    cmd = ["bash", HOTSPOT_SCRIPT]
+    if restart:
+        cmd.append("--restart")
+    rc, out, err = run(cmd, timeout=90)
     return rc, (out + err).strip()
 
 
 def stop_hotspot():
     run(["nmcli", "con", "down", HOTSPOT_CON], timeout=20)
+
+
+# ── router mode ────────────────────────────────────────────────────────────
+
+def router_mode_active() -> bool:
+    return read_file(ROUTER_MODE_FILE).strip() == "router"
+
+
+def hotspot_active() -> bool:
+    rc, out, _ = run(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show", "--active"], timeout=10)
+    for line in out.splitlines():
+        parts = split_terse(line)
+        if len(parts) >= 2 and parts[0] == HOTSPOT_CON and "wireless" in parts[1]:
+            return True
+    return False
+
+
+def sysfs(path: str, default: str = "") -> str:
+    return read_file(path, default).strip()
+
+
+def iface_dev_bytes(iface: str):
+    """Принято/отдано байт счётчиками интерфейса (из /proc/net/dev)."""
+    try:
+        with open("/proc/net/dev", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip().startswith(iface + ":"):
+                    fields = line.split(":", 1)[1].split()
+                    return int(fields[0]), int(fields[8])
+    except Exception:  # noqa: BLE001
+        pass
+    return 0, 0
+
+
+def default_via(iface: str) -> bool:
+    rc, out, _ = run(["ip", "-4", "route", "show", "default"], timeout=5)
+    return rc == 0 and any(f"dev {iface}" in line for line in out.splitlines())
+
+
+def nmcli_values(out: str, prefix: str) -> list:
+    vals = []
+    for line in (out or "").splitlines():
+        parts = split_terse(line)
+        if len(parts) >= 2 and parts[0].startswith(prefix):
+            vals.append(parts[1])
+    return vals
+
+
+def wan_info() -> dict:
+    carrier = sysfs("/sys/class/net/eth0/carrier") == "1"
+    speed = None
+    try:
+        raw_speed = int(sysfs("/sys/class/net/eth0/speed"))
+        if raw_speed > 0:
+            speed = raw_speed
+    except ValueError:
+        pass
+    rc, out, _ = run(
+        ["nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show", "eth0"],
+        timeout=10,
+    )
+    addr = (nmcli_values(out, "IP4.ADDRESS") or [""])[0]
+    ip, _, prefix = addr.partition("/")
+    gateway = (nmcli_values(out, "IP4.GATEWAY") or [""])[0]
+    rx, tx = iface_dev_bytes("eth0")
+    return {
+        "iface": "eth0",
+        "carrier": carrier,
+        "connected": carrier and bool(ip),
+        "ip": ip,
+        "prefix": prefix,
+        "gateway": gateway,
+        "dns": nmcli_values(out, "IP4.DNS"),
+        "mac": sysfs("/sys/class/net/eth0/address"),
+        "speed": speed,
+        "online": default_via("eth0"),
+        "rx": rx,
+        "tx": tx,
+    }
+
+
+def iw_info() -> dict:
+    rc, out, _ = run(["iw", "dev", "wlan0", "info"], timeout=5)
+    channel = freq = None
+    m = re.search(r"channel\s+(\d+)\s+\((\d+)\s*MHz\)", out or "")
+    if m:
+        channel, freq = int(m.group(1)), int(m.group(2))
+    return {"channel": channel, "freq": freq}
+
+
+def iw_stations() -> list:
+    """Клиенты, подключённые к точке доступа (iw station dump)."""
+    rc, out, _ = run(["iw", "dev", "wlan0", "station", "dump"], timeout=5)
+    if rc != 0:
+        return []
+    stations = []
+    for block in re.split(r"\n(?=Station )", out or ""):
+        m = re.search(r"Station\s+([0-9a-fA-F:]{17})", block)
+        if not m:
+            continue
+
+        def number(pattern):
+            mm = re.search(pattern, block)
+            return int(mm.group(1)) if mm else None
+
+        stations.append({
+            "mac": m.group(1).lower(),
+            "signal": number(r"signal:\s+(-?\d+)"),
+            "rx": number(r"rx bytes:\s+(\d+)"),
+            "tx": number(r"tx bytes:\s+(\d+)"),
+            "connected": number(r"connected time:\s+(\d+)\s+seconds"),
+        })
+    return stations
+
+
+def dhcp_leases() -> list:
+    """Аренды DHCP от dnsmasq NetworkManager (MAC → IP, имя)."""
+    paths = set(glob.glob("/var/lib/NetworkManager/dnsmasq-*.lease*"))
+    paths.add("/var/lib/misc/dnsmasq.leases")
+    rc, out, _ = run(["pgrep", "-af", "dnsmasq"], timeout=5)
+    for m in re.finditer(r"--dhcp-leasefile=(\S+)", out or ""):
+        paths.add(m.group(1))
+    leases = []
+    for path in paths:
+        for line in read_file(path).splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                leases.append({
+                    "mac": parts[1].lower(),
+                    "ip": parts[2],
+                    "hostname": "" if parts[3] == "*" else parts[3],
+                })
+    return leases
+
+
+def arp_table() -> list:
+    rc, out, _ = run(["ip", "-4", "neigh", "show", "dev", "wlan0"], timeout=5)
+    rows = []
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[3] == "lladdr" and parts[-1] not in ("FAILED", "INCOMPLETE"):
+            rows.append({"ip": parts[0], "mac": parts[4].lower()})
+    return rows
+
+
+def ip_sort_key(ip: str):
+    try:
+        parts = tuple(int(x) for x in (ip or "").split("."))
+        return parts if len(parts) == 4 else (999, 999, 999, 999)
+    except ValueError:
+        return (999, 999, 999, 999)
+
+
+def router_clients() -> list:
+    clients = {}
+    for st in iw_stations():
+        clients[st["mac"]] = {
+            "mac": st["mac"], "ip": "", "hostname": "",
+            "signal": st["signal"], "rx": st["rx"], "tx": st["tx"],
+            "connected": st["connected"],
+        }
+    for row in arp_table():
+        c = clients.setdefault(row["mac"], {
+            "mac": row["mac"], "ip": "", "hostname": "",
+            "signal": None, "rx": None, "tx": None, "connected": None,
+        })
+        c["ip"] = row["ip"]
+    for lease in dhcp_leases():
+        c = clients.get(lease["mac"])
+        if c:
+            if not c["ip"]:
+                c["ip"] = lease["ip"]
+            if lease["hostname"]:
+                c["hostname"] = lease["hostname"]
+    return sorted(clients.values(), key=lambda c: ip_sort_key(c.get("ip", "")))
+
+
+def load_ap_config() -> dict:
+    ssid = read_file(ROUTER_CONF_DIR / "ssid").rstrip("\r\n") or AP_SSID_DEFAULT
+    password = read_file(ROUTER_CONF_DIR / "pass").rstrip("\r\n") or AP_PASS_DEFAULT
+    return {"ssid": ssid, "password": password}
+
+
+def wifi_client_info() -> dict:
+    rc, out, _ = run(["nmcli", "-t", "-f", "NAME,DEVICE,TYPE", "con", "show", "--active"], timeout=10)
+    ssid, dev = "", ""
+    for line in out.splitlines():
+        parts = split_terse(line)
+        if len(parts) >= 3 and "wireless" in parts[2] and parts[0] != HOTSPOT_CON:
+            ssid, dev = parts[0], parts[1]
+            break
+    ip = ""
+    if dev:
+        rc2, out2, _ = run(["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", dev], timeout=10)
+        ip = (nmcli_values(out2, "IP4.ADDRESS") or [""])[0].partition("/")[0]
+    return {"ssid": ssid, "ip": ip}
+
+
+def ap_info() -> dict:
+    active = hotspot_active()
+    info = iw_info()
+    ip = ""
+    if active:
+        rc, out, _ = run(["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", "wlan0"], timeout=10)
+        ip = (nmcli_values(out, "IP4.ADDRESS") or [""])[0].partition("/")[0]
+    cfg = load_ap_config()
+    return {
+        "active": active,
+        "ssid": cfg["ssid"] if active else "",
+        "ip": ip or ("10.42.0.1" if active else ""),
+        "channel": info["channel"] if active else None,
+        "freq": info["freq"] if active else None,
+        "band": "2.4 ГГц" if active and info["freq"] else "",
+        "security": "WPA2" if active else "",
+        "clients": len(iw_stations()) if active else 0,
+    }
+
+
+def router_snapshot() -> dict:
+    mode = router_mode_active()
+    hotspot = hotspot_active()
+    lan_rx, lan_tx = iface_dev_bytes("wlan0")
+    return {
+        "mode": mode,
+        "cable": sysfs("/sys/class/net/eth0/carrier") == "1",
+        "hotspot": hotspot,
+        "wan": wan_info(),
+        "ap": ap_info(),
+        "lan": {"rx": lan_rx, "tx": lan_tx},
+        "clients": router_clients() if hotspot else [],
+        "wifi": wifi_client_info(),
+        "system": {
+            "hostname": socket.gethostname(),
+            "uptime": uptime_seconds(),
+            "temp": temperature(),
+            "load": read_file("/proc/loadavg").split()[:3],
+            "version": VERSION,
+        },
+    }
+
+
+def apply_ap_config():
+    """Дать браузеру получить ответ и пересоздать точку доступа с новыми SSID/паролем."""
+    marker = ROUTER_MODE_FILE.parent / "updating"
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(int(time.time())), encoding="utf-8")
+        time.sleep(1)
+        start_hotspot(True)
+    finally:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
 
 
 # ── system stats ───────────────────────────────────────────────────────────
@@ -352,6 +615,8 @@ def autostart_worker():
     else:
         return
     time.sleep(15)
+    if router_mode_active():
+        return
     state = bot_state()
     if not state["configured"] or state["active"]:
         return
@@ -378,7 +643,10 @@ async def api_login(request: Request):
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="bad request")
     password = str(data.get("password", ""))
-    if not hmac.compare_digest(password, read_password()):
+    stored = read_password()
+    if not stored:
+        raise HTTPException(status_code=503, detail="Пароль ещё не задан — дождитесь первичной настройки")
+    if not hmac.compare_digest(password, stored):
         await asyncio.sleep(0.6)
         raise HTTPException(status_code=401, detail="Неверный пароль")
     resp = JSONResponse({"ok": True})
@@ -466,6 +734,8 @@ async def api_bot_action(request: Request, _=Depends(require_auth)):
     action = str(data.get("action", ""))
     if action not in ("start", "stop", "restart"):
         raise HTTPException(status_code=400, detail="unknown action")
+    if action in ("start", "restart") and router_mode_active():
+        raise HTTPException(status_code=409, detail="Режим роутера: бот временно отключён")
     if action in ("start", "restart") and not bot_token():
         raise HTTPException(status_code=400, detail="Сначала укажите токен Telegram-бота")
     rc, out, err = await asyncio.to_thread(run, ["systemctl", action, BOT_SERVICE], 45)
@@ -575,6 +845,46 @@ async def api_wifi_hotspot(_=Depends(require_auth)):
     if rc != 0:
         raise HTTPException(status_code=500, detail=text or "Не удалось включить точку доступа")
     return {"ok": True, "text": text}
+
+
+# ── router page API ────────────────────────────────────────────────────────
+
+@app.get("/api/router")
+async def api_router(_=Depends(require_auth)):
+    return await asyncio.to_thread(router_snapshot)
+
+
+@app.get("/api/router/wifi")
+async def api_router_wifi_get(_=Depends(require_auth)):
+    return await asyncio.to_thread(load_ap_config)
+
+
+@app.post("/api/router/wifi")
+async def api_router_wifi_set(request: Request, _=Depends(require_auth)):
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="bad request")
+    ssid = str(data.get("ssid", "")).strip()
+    password = str(data.get("password", ""))
+    if not ssid or len(ssid.encode("utf-8")) > 32 or any(ord(ch) < 32 for ch in ssid):
+        raise HTTPException(status_code=400, detail="Имя Wi-Fi: 1–32 символа без управляющих символов")
+    if not (8 <= len(password) <= 63) or not password.isascii() or any(ord(ch) < 32 for ch in password):
+        raise HTTPException(status_code=400, detail="Пароль Wi-Fi: 8–63 ASCII-символа")
+
+    ROUTER_CONF_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(ROUTER_CONF_DIR, 0o700)
+    for name, value in (("ssid", ssid), ("pass", password)):
+        path = ROUTER_CONF_DIR / name
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(value + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+
+    restart = router_mode_active() or hotspot_active()
+    if restart:
+        asyncio.create_task(asyncio.to_thread(apply_ap_config))
+    return {"ok": True, "pending": restart}
 
 
 # ── terminal ───────────────────────────────────────────────────────────────
@@ -979,6 +1289,8 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 @app.get("/")
 async def index():
+    if router_mode_active():
+        return FileResponse(BASE / "static" / "router.html")
     return FileResponse(BASE / "static" / "index.html")
 
 

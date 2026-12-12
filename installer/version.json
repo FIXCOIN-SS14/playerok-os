@@ -1,8 +1,8 @@
 {
-  "version": "1.1",
-  "image_url": "https://github.com/FIXCOIN-SS14/playerok-os/releases/download/v1.1/playerok-os-pi3-arm64-v1.1.img.xz",
-  "sha256": "6ffd2ecbcb262f69c30832f70a8efc245d37694079227bf1bccb0c05c12f743b",
+  "version": "1.2",
+  "image_url": "https://github.com/FIXCOIN-SS14/playerok-os/releases/download/v1.2/playerok-os-pi3-arm64-v1.2.img.xz",
+  "sha256": "bcd75acff0bd729dec7bcbc0c20069330ac97ff338ad13cce0d67e509f48311b",
   "image_size": 6299844608,
-  "release_url": "https://github.com/FIXCOIN-SS14/playerok-os/releases/tag/v1.1",
+  "release_url": "https://github.com/FIXCOIN-SS14/playerok-os/releases/tag/v1.2",
   "embedded": true
 }

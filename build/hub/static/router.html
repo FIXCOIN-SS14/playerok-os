@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070b10">
+<title>Роутер · Playerok OS</title>
+<style>
+:root{
+  --bg:#070b10;--card:#0e151d;--line:#1e2a37;--text:#dbe6ef;--muted:#8296a8;
+  --accent:#35d6a4;--blue:#4aa8ff;--warn:#f5c451;--danger:#ff6b6b;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{min-height:100%}
+body{
+  margin:0;color:var(--text);
+  background:radial-gradient(900px 500px at 15% -10%,rgba(53,214,164,.10),transparent 60%),
+             radial-gradient(800px 520px at 100% 5%,rgba(74,168,255,.10),transparent 55%),var(--bg);
+  font:15px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif;
+}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.hidden{display:none !important}
+header{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:16px clamp(16px,4vw,40px);border-bottom:1px solid var(--line);
+  background:rgba(7,11,16,.55);position:sticky;top:0;z-index:5;backdrop-filter:blur(10px);
+}
+.brand{display:flex;align-items:center;gap:9px;color:var(--muted);letter-spacing:.2px}
+.brand b{color:var(--text)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
+.sep{color:var(--line)}
+.page{font-weight:600}
+.badge{margin-left:auto;padding:4px 10px;border-radius:999px;font-size:12px;letter-spacing:.06em;
+  border:1px solid var(--line);color:var(--muted)}
+.badge.on{color:var(--accent);border-color:rgba(53,214,164,.45);background:rgba(53,214,164,.08)}
+.badge.off{color:var(--warn);border-color:rgba(245,196,81,.4);background:rgba(245,196,81,.07)}
+.small{font-size:12.5px}
+.muted{color:var(--muted)}
+main{padding:16px clamp(16px,4vw,40px) 40px;max-width:1120px;margin:0 auto;display:grid;gap:16px}
+.grid{display:grid;gap:16px}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:900px){.g3,.g2{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;
+  box-shadow:0 18px 50px rgba(0,0,0,.28);min-width:0}
+.card-title{color:var(--muted);font-size:13px;letter-spacing:.04em;text-transform:uppercase}
+.big{font-size:23px;font-weight:650;margin:6px 0 2px;line-height:1.25}
+.big.ok{color:var(--accent)}
+.big.off{color:var(--warn)}
+.kv{display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px dashed rgba(30,42,55,.8)}
+.kv:last-child{border-bottom:0}
+.kv span{color:var(--muted)}
+.kv b{font-weight:500;text-align:right;word-break:break-all}
+.traffic{display:flex;gap:22px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.traffic div{min-width:96px}
+.traffic .label{color:var(--muted);font-size:12.5px}
+.traffic b{font:600 15px/1.4 var(--mono);display:block}
+.traffic .total{color:var(--muted);font-size:11.5px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.space{justify-content:space-between}
+.table-wrap{overflow-x:auto;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px;letter-spacing:.03em}
+tbody tr:hover{background:rgba(74,168,255,.04)}
+.empty{color:var(--muted);padding:16px 0 4px;text-align:center}
+form.form{display:grid;gap:12px;margin-top:12px}
+label{display:grid;gap:6px;color:var(--muted);font-size:13px}
+input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+  background:#0a1118;color:var(--text);font:inherit;outline:none}
+input:focus{border-color:rgba(53,214,164,.6)}
+.pass-row{display:flex;gap:8px}
+.pass-row input{flex:1}
+.btn{appearance:none;border:1px solid var(--line);background:#111b25;color:var(--text);
+  padding:9px 15px;border-radius:10px;font:inherit;cursor:pointer}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn.primary{background:rgba(53,214,164,.12);border-color:rgba(53,214,164,.45);color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default}
+.banner{background:rgba(245,196,81,.09);border:1px solid rgba(245,196,81,.35);color:#f3d68b;
+  border-radius:12px;padding:12px 16px;font-size:14px}
+.banner a{color:#ffe3a3;text-decoration:underline}
+.err{color:var(--danger)}
+.ok{color:var(--accent)}
+footer{padding:0 clamp(16px,4vw,40px) 28px;max-width:1120px;margin:0 auto;display:flex;gap:14px;
+  flex-wrap:wrap;align-items:center;color:var(--muted);font-size:12.5px}
+.linkbtn{background:none;border:0;color:var(--accent);font:inherit;cursor:pointer;padding:0}
+.linkbtn:hover{text-decoration:underline}
+.login{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;
+  background:rgba(7,11,16,.88);backdrop-filter:blur(8px)}
+.login-card{width:min(380px,100%);background:var(--card);border:1px solid var(--line);
+  border-radius:18px;padding:24px;box-shadow:0 24px 70px rgba(0,0,0,.5)}
+.login-card .logo{display:flex;align-items:center;gap:9px;color:var(--muted)}
+.login-card .logo b{color:var(--text)}
+.login-card h1{font-size:19px;margin:16px 0 4px}
+.login-card p{margin:0 0 16px}
+.login-card input{margin-bottom:10px}
+.login-card button{width:100%}
+#login-err{min-height:20px;margin-top:8px;font-size:13px}
+@media(max-width:520px){.big{font-size:20px}.card{padding:16px}}
+</style>
+</head>
+<body>
+
+<header>
+  <span class="brand"><i class="dot"></i>Playerok <b>OS</b></span>
+  <span class="sep">/</span>
+  <span class="page">Роутер</span>
+  <span id="mode-badge" class="badge">…</span>
+  <span id="updated" class="muted small"></span>
+</header>
+
+<main>
+  <div id="mode-banner" class="banner hidden">Режим роутера выключен — бот снова работает. <a href="/">Открыть панель</a></div>
+
+  <section class="grid g3">
+    <div class="card">
+      <div class="card-title">Интернет</div>
+      <div id="wan-state" class="big">—</div>
+      <div id="wan-sub" class="muted small">—</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Wi-Fi точка доступа</div>
+      <div id="ap-ssid" class="big">—</div>
+      <div id="ap-sub" class="muted small">—</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Клиенты</div>
+      <div id="cl-count" class="big">—</div>
+      <div id="cl-sub" class="muted small">—</div>
+    </div>
+  </section>
+
+  <section class="grid g2">
+    <div class="card">
+      <div class="card-title">Интернет (WAN)</div>
+      <div class="kv"><span>Интерфейс</span><b id="wan-if">—</b></div>
+      <div class="kv"><span>IP-адрес</span><b id="wan-ip">—</b></div>
+      <div class="kv"><span>Шлюз</span><b id="wan-gw">—</b></div>
+      <div class="kv"><span>DNS</span><b id="wan-dns">—</b></div>
+      <div class="kv"><span>MAC</span><b id="wan-mac">—</b></div>
+      <div class="kv"><span>Скорость линка</span><b id="wan-speed">—</b></div>
+      <div class="traffic">
+        <div><span class="label">↓ Принято</span><b id="wan-down">—</b><span class="total" id="wan-rx-total">всего —</span></div>
+        <div><span class="label">↑ Отдано</span><b id="wan-up">—</b><span class="total" id="wan-tx-total">всего —</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Точка доступа (LAN)</div>
+      <div class="kv"><span>SSID</span><b id="ap-name">—</b></div>
+      <div class="kv"><span>IP-адрес</span><b id="ap-ip">—</b></div>
+      <div class="kv"><span>Канал</span><b id="ap-channel">—</b></div>
+      <div class="kv"><span>Диапазон</span><b id="ap-band">—</b></div>
+      <div class="kv"><span>Защита</span><b id="ap-sec">—</b></div>
+      <div class="traffic">
+        <div><span class="label">↓ Принято</span><b id="lan-down">—</b><span class="total" id="lan-rx-total">всего —</span></div>
+        <div><span class="label">↑ Отдано</span><b id="lan-up">—</b><span class="total" id="lan-tx-total">всего —</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row space">
+      <div class="card-title">Подключённые устройства</div>
+      <button id="refresh" class="btn small" type="button">Обновить</button>
+    </div>
+    <div class="table-wrap">
+      <table id="cl-table">
+        <thead><tr>
+          <th>IP</th><th>Имя</th><th>MAC</th><th>Сигнал</th><th>Принято</th><th>Отдано</th><th>В сети</th>
+        </tr></thead>
+        <tbody id="clients"></tbody>
+      </table>
+    </div>
+    <div id="cl-empty" class="empty hidden">Пока никто не подключён</div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">Настройки Wi-Fi</div>
+    <p class="muted small" style="margin:8px 0 0">
+      Имя и пароль сети PlayerokOS. После сохранения точка доступа перезапустится:
+      устройства отключатся и подключатся заново к новой сети.
+    </p>
+    <form id="wifi-form" class="form" autocomplete="off">
+      <label>Имя сети
+        <input id="wifi-ssid" maxlength="32" required autocomplete="off">
+      </label>
+      <label>Пароль
+        <div class="pass-row">
+          <input id="wifi-pass" type="password" minlength="8" maxlength="63" required autocomplete="new-password">
+          <button type="button" id="wifi-show" class="btn">Показать</button>
+        </div>
+      </label>
+      <div class="row">
+        <button type="submit" id="wifi-save" class="btn primary">Сохранить</button>
+        <span id="wifi-status" class="muted small"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="card-title">Система</div>
+    <div class="kv"><span>Устройство</span><b id="sys-host">—</b></div>
+    <div class="kv"><span>Сеть</span><b id="sys-wifi">—</b></div>
+    <div class="kv"><span>Вверх</span><b id="sys-up">—</b></div>
+    <div class="kv"><span>Температура</span><b id="sys-temp">—</b></div>
+    <div class="kv"><span>Нагрузка</span><b id="sys-load">—</b></div>
+    <div class="kv"><span>Версия</span><b id="sys-ver">—</b></div>
+  </section>
+</main>
+
+<footer>
+  <span>Автообновление каждые 5 секунд</span>
+  <a href="/">Панель</a>
+  <button id="logout" class="linkbtn" type="button">Выйти</button>
+</footer>
+
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-card" autocomplete="on">
+    <div class="logo"><i class="dot"></i>Playerok <b>OS</b></div>
+    <h1>Страница роутера</h1>
+    <p class="muted small">Пароль — как у панели Playerok OS (файл <code>PLAYEROK-PASSWORD.txt</code> на SD).</p>
+    <input id="login-pass" type="password" placeholder="Пароль" autocomplete="current-password" required>
+    <button class="btn primary" type="submit">Войти</button>
+    <div id="login-err" class="err"></div>
+  </form>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { prev: null, redirect: null, wifiLoaded: false };
+
+const fmtBytes = (n) => {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' Б';
+  const u = ['КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return (n >= 10 ? Math.round(n) : n.toFixed(1).replace('.0','')) + ' ' + u[i];
+};
+const fmtRate = (n) => fmtBytes(Math.max(0, n)) + '/с';
+const fmtDur = (s) => {
+  if (s == null) return '—';
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + ' с';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' мин';
+  const h = Math.floor(m / 60);
+  return h + ' ч ' + (m % 60) + ' мин';
+};
+const fmtUptime = (s) => {
+  s = Number(s) || 0;
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return [d ? d + ' д' : '', h ? h + ' ч' : '', m + ' мин'].filter(Boolean).join(' ');
+};
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ cache: 'no-store' }, opts || {}));
+  if (r.status === 401) { showLogin(); throw new Error('auth'); }
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+  return data;
+}
+
+function showLogin() {
+  $('login').classList.remove('hidden');
+  $('updated').textContent = '';
+}
+function hideLogin() {
+  $('login').classList.add('hidden');
+}
+
+function render(d) {
+  const wan = d.wan || {};
+  const ap = d.ap || {};
+  const sys = d.system || {};
+
+  $('mode-badge').textContent = d.mode ? 'РОУТЕР' : 'ВЫКЛЮЧЕН';
+  $('mode-badge').className = 'badge ' + (d.mode ? 'on' : 'off');
+
+  $('wan-state').textContent = wan.connected ? 'Подключён' : 'Нет кабеля';
+  $('wan-state').className = 'big ' + (wan.connected ? 'ok' : 'off');
+  $('wan-sub').textContent = wan.connected
+    ? (wan.ip || '—') + (wan.speed ? ' · ' + wan.speed + ' Мбит/с' : '')
+    : 'eth0 не подключён';
+
+  $('ap-ssid').textContent = ap.active ? (ap.ssid || 'PlayerokOS') : 'Выключена';
+  $('ap-ssid').className = 'big ' + (ap.active ? 'ok' : 'off');
+  $('ap-sub').textContent = ap.active
+    ? (ap.ip || '') + (ap.channel ? ' · канал ' + ap.channel : '')
+    : 'точка доступа не поднята';
+
+  const clients = d.clients || [];
+  $('cl-count').textContent = clients.length;
+  $('cl-sub').textContent = d.mode ? 'подключено к Wi-Fi'
+    : (d.hotspot ? 'точка доступа для настройки' : 'обычный режим');
+
+  $('wan-if').textContent = (wan.iface || 'eth0') + (wan.connected ? '' : ' · нет линка');
+  $('wan-ip').textContent = wan.ip ? wan.ip + (wan.prefix ? '/' + wan.prefix : '') : '—';
+  $('wan-gw').textContent = wan.gateway || '—';
+  $('wan-dns').textContent = (wan.dns && wan.dns.length) ? wan.dns.join(', ') : '—';
+  $('wan-mac').textContent = wan.mac || '—';
+  $('wan-speed').textContent = wan.speed ? wan.speed + ' Мбит/с' : '—';
+
+  $('ap-name').textContent = ap.active ? (ap.ssid || '—') : '—';
+  $('ap-ip').textContent = ap.ip || '—';
+  $('ap-channel').textContent = ap.channel ? ap.channel + (ap.freq ? ' (' + ap.freq + ' МГц)' : '') : '—';
+  $('ap-band').textContent = ap.band || '—';
+  $('ap-sec').textContent = ap.security || '—';
+
+  $('sys-host').textContent = sys.hostname || '—';
+  $('sys-wifi').textContent = d.mode
+    ? ('точка доступа ' + (ap.ssid || '—'))
+    : (d.wifi && d.wifi.ssid ? ('клиент ' + d.wifi.ssid + (d.wifi.ip ? ' · ' + d.wifi.ip : '')) : '—');
+  $('sys-up').textContent = fmtUptime(sys.uptime);
+  $('sys-temp').textContent = sys.temp != null ? sys.temp + ' °C' : '—';
+  $('sys-load').textContent = (sys.load && sys.load.length) ? sys.load.join(' · ') : '—';
+  $('sys-ver').textContent = sys.version || '—';
+
+  renderRates(d);
+  renderClients(clients);
+}
+
+function renderRates(d) {
+  const now = Date.now();
+  const wan = d.wan || {}, lan = d.lan || {};
+  if (state.prev) {
+    const dt = (now - state.prev.t) / 1000;
+    if (dt > 0.2) {
+      $('wan-down').textContent = fmtRate((wan.rx - state.prev.wan.rx) / dt);
+      $('wan-up').textContent = fmtRate((wan.tx - state.prev.wan.tx) / dt);
+      $('lan-down').textContent = fmtRate((lan.rx - state.prev.lan.rx) / dt);
+      $('lan-up').textContent = fmtRate((lan.tx - state.prev.lan.tx) / dt);
+    }
+  }
+  $('wan-rx-total').textContent = 'всего ' + fmtBytes(wan.rx);
+  $('wan-tx-total').textContent = 'всего ' + fmtBytes(wan.tx);
+  $('lan-rx-total').textContent = 'всего ' + fmtBytes(lan.rx);
+  $('lan-tx-total').textContent = 'всего ' + fmtBytes(lan.tx);
+  state.prev = {
+    t: now,
+    wan: { rx: Number(wan.rx) || 0, tx: Number(wan.tx) || 0 },
+    lan: { rx: Number(lan.rx) || 0, tx: Number(lan.tx) || 0 },
+  };
+}
+
+function renderClients(clients) {
+  const tbody = $('clients');
+  tbody.textContent = '';
+  for (const c of clients) {
+    const tr = document.createElement('tr');
+    const cells = [
+      c.ip || '—',
+      c.hostname || '—',
+      c.mac || '—',
+      c.signal != null ? c.signal + ' dBm' : '—',
+      c.rx != null ? fmtBytes(c.rx) : '—',
+      c.tx != null ? fmtBytes(c.tx) : '—',
+      c.connected != null ? fmtDur(c.connected) : '—',
+    ];
+    for (const val of cells) {
+      const td = document.createElement('td');
+      td.textContent = val;
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  $('cl-table').classList.toggle('hidden', clients.length === 0);
+  $('cl-empty').classList.toggle('hidden', clients.length > 0);
+}
+
+async function load() {
+  try {
+    const d = await api('/api/router');
+    hideLogin();
+    render(d);
+    $('updated').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
+    if (!state.wifiLoaded && d.mode) { state.wifiLoaded = true; loadWifi(); }
+    if (!d.mode) {
+      $('mode-banner').classList.remove('hidden');
+      if (!state.redirect) state.redirect = setTimeout(() => { location.href = '/'; }, 7000);
+    } else {
+      $('mode-banner').classList.add('hidden');
+      if (state.redirect) { clearTimeout(state.redirect); state.redirect = null; }
+    }
+  } catch (e) {
+    if (e.message !== 'auth') $('updated').textContent = 'нет связи с Pi';
+  }
+}
+
+async function loadWifi() {
+  try {
+    const w = await api('/api/router/wifi');
+    $('wifi-ssid').value = w.ssid || '';
+    $('wifi-pass').value = w.password || '';
+  } catch (e) { /* нет авторизации или связи */ }
+}
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('login-err').textContent = '';
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('login-pass').value }),
+    });
+    if (!r.ok) { $('login-err').textContent = 'Неверный пароль'; return; }
+    $('login-pass').value = '';
+    hideLogin();
+    state.wifiLoaded = false;
+    await load();
+    await loadWifi();
+  } catch (err) {
+    $('login-err').textContent = 'Нет связи с Pi';
+  }
+});
+
+$('wifi-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ssid = $('wifi-ssid').value.trim();
+  const password = $('wifi-pass').value;
+  const st = $('wifi-status');
+  st.className = 'muted small';
+  if (!ssid) { st.textContent = 'Укажите имя сети'; st.className = 'err small'; return; }
+  if (password.length < 8 || password.length > 63) {
+    st.textContent = 'Пароль должен быть 8–63 символа'; st.className = 'err small'; return;
+  }
+  const btn = $('wifi-save');
+  btn.disabled = true;
+  st.textContent = 'Применяю…';
+  try {
+    const r = await api('/api/router/wifi', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid, password }),
+    });
+    st.textContent = r.pending
+      ? 'Сохранено. Точка доступа перезапускается — подключитесь к новой сети.'
+      : 'Сохранено.';
+    st.className = 'ok small';
+  } catch (err) {
+    st.textContent = err.message;
+    st.className = 'err small';
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 6000);
+  }
+});
+
+$('wifi-show').addEventListener('click', () => {
+  const p = $('wifi-pass');
+  p.type = p.type === 'password' ? 'text' : 'password';
+  $('wifi-show').textContent = p.type === 'password' ? 'Показать' : 'Скрыть';
+});
+
+$('refresh').addEventListener('click', load);
+
+$('logout').addEventListener('click', async () => {
+  try { await fetch('/api/logout', { method: 'POST' }); } catch (e) {}
+  showLogin();
+});
+
+load();
+loadWifi();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

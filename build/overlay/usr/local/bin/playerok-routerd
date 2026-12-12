@@ -1,0 +1,197 @@
+#!/bin/bash
+# Playerok OS — режим роутера.
+# Если в eth0 воткнут кабель и по нему есть интернет (адрес + маршрут по умолчанию):
+#   * бот playerokuniversal и Telegram-сторож временно останавливаются;
+#   * Wi-Fi переводится в точку доступа PlayerokOS;
+#   * панель на / показывает страницу роутера.
+# Кабель вынут — точка доступа выключается, бот и сторож возвращаются.
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+ETH=eth0
+AP_CON=PlayerokOS
+AP_IP=10.42.0.1
+HOTSPOT=/usr/local/bin/playerok-hotspot
+BOT_SERVICE=playerokuniversal
+WATCHDOG_SERVICE=playerok-watchdog
+STATE_DIR=/run/playerok-router
+MODE_FILE=$STATE_DIR/mode
+BOT_FLAG=$STATE_DIR/bot_was_active
+WD_FLAG=$STATE_DIR/watchdog_was_active
+INTERVAL=5        # период проверки, секунд
+DEBOUNCE_IN=2     # 2 проверки подряд (10 с) — включаем роутер
+DEBOUNCE_OUT=3    # 3 проверки подряд (15 с) — возвращаем обычный режим
+
+log() { echo "[$(date -Is)] $*"; }
+
+# Есть ли в eth0 кабель и интернет по нему.
+eth_uplink() {
+    [ -r "/sys/class/net/$ETH/carrier" ] || return 1
+    [ "$(cat "/sys/class/net/$ETH/carrier" 2>/dev/null)" = "1" ] || return 1
+    ip -4 addr show dev "$ETH" 2>/dev/null | grep -q ' inet ' || return 1
+    ip -4 route show default 2>/dev/null | grep -q "dev $ETH" || return 1
+    return 0
+}
+
+# Активна ли точка доступа PlayerokOS.
+ap_active() {
+    nmcli -t -f NAME,TYPE connection show --active 2>/dev/null \
+        | grep -qx "$AP_CON:802-11-wireless"
+}
+
+# Панель сейчас пересоздаёт точку доступа (смена SSID/пароля) — не мешаем.
+update_in_progress() {
+    [ -e "$STATE_DIR/updating" ] || return 1
+    local now mtime
+    now=$(date +%s)
+    mtime=$(stat -c %Y "$STATE_DIR/updating" 2>/dev/null || echo 0)
+    [ $((now - mtime)) -lt 60 ]
+}
+
+# Имена активных клиентских Wi-Fi подключений (кроме точки доступа).
+active_wifi_names() {
+    nmcli -t -f NAME,TYPE connection show --active 2>/dev/null \
+        | while IFS=: read -r name type; do
+            [ "$type" = "802-11-wireless" ] || continue
+            [ "$name" = "$AP_CON" ] && continue
+            printf '%s\n' "$name"
+        done
+}
+
+# Останавливаем бота и сторож; запоминаем, что они были включены.
+pause_services() {
+    if systemctl is-active --quiet "$WATCHDOG_SERVICE"; then
+        : > "$WD_FLAG"
+        systemctl stop "$WATCHDOG_SERVICE" >/dev/null 2>&1 \
+            && log "Telegram-сторож остановлен" \
+            || log "не удалось остановить сторожа"
+    fi
+    if systemctl is-active --quiet "$BOT_SERVICE"; then
+        : > "$BOT_FLAG"
+        systemctl stop "$BOT_SERVICE" >/dev/null 2>&1 \
+            && log "бот остановлен" \
+            || log "не удалось остановить бота"
+    fi
+}
+
+# Возвращаем бота и сторож, если они работали до режима роутера.
+resume_services() {
+    if [ -e "$BOT_FLAG" ]; then
+        rm -f "$BOT_FLAG"
+        systemctl start "$BOT_SERVICE" >/dev/null 2>&1 \
+            && log "бот запущен" \
+            || log "не удалось запустить бота"
+        sleep 3
+    fi
+    if [ -e "$WD_FLAG" ]; then
+        rm -f "$WD_FLAG"
+        systemctl start "$WATCHDOG_SERVICE" >/dev/null 2>&1 \
+            && log "Telegram-сторож запущен" \
+            || log "не удалось запустить сторожа"
+    fi
+}
+
+enter_router() {
+    local name out rc
+    log "кабель в $ETH с интернетом — включаю режим роутера (бот выключен, Wi-Fi = точка доступа)"
+
+    pause_services
+
+    # Одно радио: освобождаем его от клиентского подключения к домашней сети.
+    # Автоподключение на время режима роутера выключаем, иначе NetworkManager
+    # может вернуть домашнюю сеть в паузе между отключением и стартом точки доступа.
+    nmcli device set wlan0 autoconnect no >/dev/null 2>&1 || true
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        log "отключаю Wi-Fi-клиент «$name»"
+        nmcli connection down "$name" >/dev/null 2>&1 || true
+    done < <(active_wifi_names)
+
+    rfkill unblock wifi >/dev/null 2>&1 || true
+    nmcli radio wifi on >/dev/null 2>&1 || true
+
+    out=$("$HOTSPOT" 2>&1); rc=$?
+    [ -n "$out" ] && log "$out"
+    if [ $rc -eq 0 ]; then
+        printf 'router\n' > "$MODE_FILE"
+        log "точка доступа $AP_CON поднята, панель роутера: http://$AP_IP"
+    else
+        log "не удалось включить точку доступа (код $rc) — повторю позже"
+        sleep 10
+    fi
+}
+
+leave_router() {
+    local out i
+    log "кабель отключён — возвращаю обычный режим"
+    rm -f "$MODE_FILE"
+    nmcli connection down "$AP_CON" >/dev/null 2>&1 || true
+    nmcli device set wlan0 autoconnect yes >/dev/null 2>&1 || true
+
+    # NetworkManager сам подключит сохранённую домашнюю сеть; помогаем, если не успел.
+    nmcli device connect wlan0 >/dev/null 2>&1 || true
+    for i in 1 2 3 4; do
+        sleep 5
+        if nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -q '^wlan0:connected'; then
+            log "Wi-Fi-клиент восстановлен"
+            resume_services
+            return 0
+        fi
+        [ "$i" -eq 2 ] && nmcli device connect wlan0 >/dev/null 2>&1 || true
+    done
+
+    log "нет доступной Wi-Fi-сети — оставляю точку доступа для настройки"
+    out=$("$HOTSPOT" 2>&1) && [ -n "$out" ] && log "$out"
+    resume_services
+    return 0
+}
+
+mkdir -p "$STATE_DIR"
+chmod 755 "$STATE_DIR"
+# После падения/перезапуска службы не оставляем Wi-Fi без автоподключения.
+if [ "$(cat "$MODE_FILE" 2>/dev/null || true)" != "router" ]; then
+    nmcli device set wlan0 autoconnect yes >/dev/null 2>&1 || true
+else
+    # Служба перезапустилась в уже включённом режиме роутера — довести паузу до конца.
+    pause_services
+fi
+log "служба роутера запущена ($ETH → $AP_CON)"
+
+cleanup() {
+    if [ "$(cat "$MODE_FILE" 2>/dev/null || true)" = "router" ]; then
+        leave_router
+    fi
+    log "остановлено"
+    exit 0
+}
+trap cleanup TERM INT
+
+in_count=0
+out_count=0
+
+while :; do
+    if eth_uplink; then
+        in_count=$((in_count + 1))
+        out_count=0
+    else
+        out_count=$((out_count + 1))
+        in_count=0
+    fi
+
+    mode=$(cat "$MODE_FILE" 2>/dev/null || true)
+
+    if [ "$in_count" -ge "$DEBOUNCE_IN" ] && [ "$mode" != "router" ]; then
+        enter_router
+    elif [ "$in_count" -ge "$DEBOUNCE_IN" ] && [ "$mode" = "router" ]; then
+        # Режим включён, но точку доступа могло снести (ошибка, перезапуск NM).
+        if ! update_in_progress && ! ap_active; then
+            log "точка доступа не активна — поднимаю заново"
+            rm -f "$MODE_FILE"
+            enter_router
+        fi
+    elif [ "$out_count" -ge "$DEBOUNCE_OUT" ] && [ "$mode" = "router" ]; then
+        leave_router
+    fi
+
+    sleep "$INTERVAL"
+done

@@ -1,0 +1,15 @@
+[Unit]
+Description=Playerok OS router mode (Ethernet uplink, Wi-Fi hotspot)
+Wants=NetworkManager.service
+After=NetworkManager.service
+ConditionPathExists=/sys/class/net/eth0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/playerok-routerd
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
