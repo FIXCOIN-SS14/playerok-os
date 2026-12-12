@@ -271,7 +271,9 @@ def wait_for_boot_volume(disk, timeout=60):
     while time.time() < deadline:
         try:
             out = ps(
-                f"$p = Get-Partition -DiskNumber {int(disk)} | Where-Object {{ $_.Type -eq 'IFS' }} | Select-Object -First 1; "
+                f"$p = Get-Partition -DiskNumber {int(disk)} | "
+                "Where-Object { $_.Type -like '*FAT32*' -or $_.Type -eq 'IFS' } | "
+                "Select-Object -First 1; "
                 "$letter = $null; "
                 "if ($p) { "
                 "  if (-not $p.DriveLetter) { "
@@ -321,10 +323,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--disk", type=int, required=True)
     ap.add_argument("--system-disk", type=int, default=None)
-    ap.add_argument("--image", required=True)
+    ap.add_argument("--image", default="")
     ap.add_argument("--sha256", default="")
     ap.add_argument("--total", type=int, default=0)
     ap.add_argument("--profile", default="")
+    ap.add_argument("--profile-only", action="store_true")
     ap.add_argument("--log-file", default="")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -335,11 +338,19 @@ def main():
     try:
         if args.disk < 0:
             raise RuntimeError("Некорректный номер диска")
-        if not os.path.isfile(args.image):
-            raise RuntimeError("Файл образа не найден")
         meta, sys_number = verify_target(args.disk, args.system_disk)
         log(f"диск {args.disk}: {meta.get('FriendlyName', '')} "
             f"({meta.get('BusType', '')}), системный диск: {sys_number}")
+        if args.profile_only:
+            if not args.profile:
+                raise RuntimeError("Не указан профиль")
+            target = write_profile(args.disk, args.profile)
+            if not target:
+                raise RuntimeError("Не удалось записать профиль на раздел загрузки")
+            emit(type="done")
+            return 0
+        if not os.path.isfile(args.image):
+            raise RuntimeError("Файл образа не найден")
         if args.dry_run:
             emit(type="done", dry_run=True)
             return 0
