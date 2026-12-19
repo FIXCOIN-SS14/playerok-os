@@ -1,7 +1,7 @@
 {
   "name": "playerok-os-installer",
   "productName": "Playerok OS Setup",
-  "version": "1.2.0",
+  "version": "1.0.1",
   "description": "Playerok OS installer for Windows",
   "main": "main.js",
   "author": "Playerok OS contributors",

@@ -1,0 +1,15 @@
+[Unit]
+Description=Playerok OS Telegram watchdog
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/playerok-watchdog/config.json
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/playerok-hub/plugins/watchdog/bin/watchdog.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

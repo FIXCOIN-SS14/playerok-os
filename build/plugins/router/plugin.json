@@ -1,0 +1,13 @@
+{
+  "id": "router",
+  "name": "Режим роутера",
+  "version": "1.0.0",
+  "description": "Ethernet → Wi-Fi роутер: точка доступа PlayerokOS, NAT, страница роутера и смена SSID/пароля.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui",
+  "service": ["playerok-router.service"],
+  "tab": { "id": "router", "title": "Роутер", "icon": "router", "order": 70 },
+  "license_required": true
+}

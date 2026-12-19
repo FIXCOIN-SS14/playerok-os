@@ -31,6 +31,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+import device_identity
+import license_core
+import plugin_system
+
 BASE = Path(__file__).resolve().parent
 HUB_DIR = Path(os.environ.get("PLAYEROK_HUB_CFG", "/etc/playerok-hub"))
 PASS_FILE = HUB_DIR / "pass"
@@ -49,17 +53,20 @@ AP_PASS_DEFAULT = "playerok1234"
 CODE_ROOT = Path(os.environ.get("PLAYEROK_HUB_ROOT", "/opt/playerok-hub"))
 CODE_FILES = [
     ("app.py", "Python — сервер и API панели"),
+    ("plugin_system.py", "Python — система плагинов"),
+    ("device_identity.py", "Python — личный номер устройства"),
     ("static/index.html", "HTML — разметка интерфейса"),
     ("static/router.html", "HTML — страница роутера"),
     ("static/app.js", "JS — логика интерфейса"),
     ("static/files.js", "JS — файловый менеджер"),
     ("static/code.js", "JS — редактор кода"),
+    ("static/plugins.js", "JS — плагины"),
     ("static/style.css", "CSS — оформление"),
 ]
 CODE_EXT = {".py", ".html", ".js", ".css", ".json", ".txt", ".md", ".sh", ".service", ".conf", ".env"}
 CODE_MAX = 512 * 1024
 
-VERSION = "1.2"
+VERSION = "1.0.1"
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -692,9 +699,14 @@ async def api_status(_=Depends(require_auth)):
     })
     bot = await asyncio.to_thread(bot_state)
     wifi = await asyncio.to_thread(wifi_state)
+    device = await asyncio.to_thread(device_identity.read_or_create)
     return {
         "version": VERSION,
         "hostname": socket.gethostname(),
+        "device": {
+            "id": device.get("id", ""),
+            "number": device.get("number", ""),
+        },
         "uptime": uptime_seconds(),
         "bot": bot,
         "wifi": wifi,
@@ -1196,19 +1208,24 @@ def code_backup(p: str) -> None:
         pass
 
 
-def code_check_python(source: str) -> None:
-    """Проверить, что app.py компилируется и импортируется в отдельной папке."""
+def code_check_python(source: str, name: str = "app.py") -> None:
+    """Проверить, что Python-файл панели компилируется (app.py — ещё и импортируется)."""
+    name = os.path.basename(name or "app.py")
     tmpd = tempfile.mkdtemp(prefix="pl-hub-check-")
     try:
-        app_file = Path(tmpd) / "app.py"
+        app_file = Path(tmpd) / name
         app_file.write_text(source, encoding="utf-8")
         rc, out, err = run([sys.executable, "-m", "py_compile", str(app_file)], timeout=20)
         if rc != 0:
             msg = (err or out).strip().splitlines()[-1:]
             raise HTTPException(status_code=400, detail="Синтаксическая ошибка: " + (" ".join(msg) or "py_compile"))
+        if name != "app.py":
+            return
         os.symlink(str(CODE_ROOT / "static"), str(Path(tmpd) / "static"))
         rc, out, err = run(
-            [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import app; print('IMPORT_OK')"],
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, '.'); sys.path.insert(0, "
+             + repr(str(CODE_ROOT)) + "); import app; print('IMPORT_OK')"],
             timeout=40, cwd=tmpd)
         if rc != 0 or "IMPORT_OK" not in out:
             msg = (err or out).strip().splitlines()[-3:]
@@ -1247,7 +1264,7 @@ async def api_code_save(request: Request, _=Depends(require_auth)):
     if len(content.encode("utf-8")) > CODE_MAX:
         raise HTTPException(status_code=413, detail="Файл слишком большой (макс. 512 КБ)")
     if p.endswith(".py"):
-        await asyncio.to_thread(code_check_python, content)
+        await asyncio.to_thread(code_check_python, content, os.path.basename(p))
 
     st = os.stat(p)
     code_backup(p)
@@ -1282,6 +1299,125 @@ async def api_code_restart(_=Depends(require_auth)):
     return {"ok": True, "delayed": 2}
 
 
+# ── устройство и плагины ──────────────────────────────────────────────────
+
+@app.get("/api/device")
+async def api_device(_=Depends(require_auth)):
+    data = await asyncio.to_thread(device_identity.read_or_create)
+    return {
+        "id": data.get("id", ""),
+        "number": data.get("number", ""),
+        "created_at": data.get("created_at"),
+        "source": data.get("source", ""),
+        "tampered": bool(data.get("tampered")),
+    }
+
+
+@app.get("/api/plugins")
+async def api_plugins(_=Depends(require_auth)):
+    plugins = await asyncio.to_thread(plugin_system.list_plugins)
+    return {
+        "plugins": plugins,
+        "directory": str(plugin_system.PLUGINS_DIR),
+        "device": await asyncio.to_thread(license_core.device_block),
+    }
+
+
+@app.post("/api/plugins/install")
+async def api_plugin_install(request: Request, update: bool = False,
+                             _=Depends(require_auth)):
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Пустой архив")
+    try:
+        result = await asyncio.to_thread(plugin_system.install_zip, body, update)
+    except plugin_system.PluginError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "enabled": False}
+
+
+@app.post("/api/plugins/{pid}/license")
+async def api_plugin_license(pid: str, request: Request, _=Depends(require_auth)):
+    try:
+        await asyncio.to_thread(plugin_system.plugin_manifest, pid)
+    except plugin_system.PluginError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Пустой файл лицензии")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Лицензия должна быть текстовым файлом") from exc
+    try:
+        result = await asyncio.to_thread(license_core.store, pid, text)
+    except license_core.LicenseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "license": await asyncio.to_thread(
+        license_core.status, pid, True)}
+
+
+@app.delete("/api/plugins/{pid}/license")
+async def api_plugin_license_remove(pid: str, _=Depends(require_auth)):
+    await asyncio.to_thread(license_core.remove, pid)
+    return {"ok": True, "license": await asyncio.to_thread(
+        license_core.status, pid, True)}
+
+
+@app.post("/api/plugins/{pid}/enable")
+async def api_plugin_enable(pid: str, _=Depends(require_auth)):
+    try:
+        result = await asyncio.to_thread(plugin_system.set_enabled, pid, True)
+    except plugin_system.PluginError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get("restart_required"):
+        result["restart_scheduled"] = await asyncio.to_thread(
+            plugin_system.restart_hub, 2)
+    return result
+
+
+@app.post("/api/plugins/{pid}/disable")
+async def api_plugin_disable(pid: str, _=Depends(require_auth)):
+    try:
+        result = await asyncio.to_thread(plugin_system.set_enabled, pid, False)
+    except plugin_system.PluginError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get("restart_required"):
+        result["restart_scheduled"] = await asyncio.to_thread(
+            plugin_system.restart_hub, 2)
+    return result
+
+
+@app.delete("/api/plugins/{pid}")
+async def api_plugin_remove(pid: str, _=Depends(require_auth)):
+    try:
+        result = await asyncio.to_thread(plugin_system.remove_plugin, pid)
+    except plugin_system.PluginError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get("restart_required"):
+        result["restart_scheduled"] = await asyncio.to_thread(
+            plugin_system.restart_hub, 2)
+    return result
+
+
+@app.middleware("http")
+async def plugin_guard(request: Request, call_next):
+    """Плагины не должны обходить авторизацию панели и работать выключенными."""
+    path = request.url.path
+    enabled = plugin_system.enabled_ids()
+    for prefix, pid in (("/api/fs/", "files"),
+                        ("/api/code/", "code"),
+                        ("/api/router/", "router")):
+        if path.startswith(prefix) and pid not in enabled:
+            return JSONResponse({"detail": "Плагин выключен"}, status_code=404)
+    if path.startswith("/api/plugin/") and not cookie_ok(request.cookies.get("pl_session")):
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    if (path.startswith("/plugin/") or path.startswith("/plugin-static/")) \
+            and not cookie_ok(request.cookies.get("pl_session")):
+        return RedirectResponse("/", status_code=303)
+    return await call_next(request)
+
+
 # ── static ─────────────────────────────────────────────────────────────────
 
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -1289,7 +1425,7 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 @app.get("/")
 async def index():
-    if router_mode_active():
+    if router_mode_active() and "router" in plugin_system.enabled_ids():
         return FileResponse(BASE / "static" / "router.html")
     return FileResponse(BASE / "static" / "index.html")
 
@@ -1298,6 +1434,8 @@ async def index():
 async def go_page(request: Request):
     """Локальная страница: показывает актуальный внешний адрес панели."""
     if not cookie_ok(request.cookies.get("pl_session")):
+        return RedirectResponse("/", status_code=303)
+    if "tunnel" not in plugin_system.enabled_ids():
         return RedirectResponse("/", status_code=303)
     url = await asyncio.to_thread(tunnel_url)
     local = str(request.base_url).rstrip("/")
@@ -1372,3 +1510,8 @@ if (a && b) b.addEventListener("click", async () => {{
 @app.get("/favicon.ico")
 async def favicon():
     return Response(status_code=204)
+
+
+# Включённые плагины подключаются к панели при старте. Чтобы изменения
+# вступили в силу, панель перезапускается (это делает API включения/выключения).
+plugin_system.load_into_app(app)

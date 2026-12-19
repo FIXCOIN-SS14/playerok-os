@@ -766,7 +766,7 @@ def _ask_token() -> str:
             f"{Fore.CYAN}🔑 Введите токен Telegram бота",
             f"Бота нужно создать у @BotFather (https://t.me/BotFather).\n"
             f"Всё остальное — аккаунт Playerok, прокси, доступы — настраивается дальше в самом Telegram боте.\n\n"
-            f"{Fore.LIGHTBLACK_EX}Пример: {Fore.RESET}123456789:AAExampleTokenReplaceMe",
+            f"{Fore.LIGHTBLACK_EX}Пример: {Fore.RESET}123456789:ЗАМЕНИТЕ_НА_СВОЙ_ТОКЕН",
             color="yellow", width=72
         )
         token = _read_console()

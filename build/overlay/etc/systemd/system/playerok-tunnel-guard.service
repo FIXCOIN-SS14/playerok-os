@@ -1,8 +1,9 @@
 [Unit]
-Description=Check Playerok OS external tunnel and recover it if expired
-After=playerok-cloudflared.service systemd-networkd.service NetworkManager.service
+Description=Playerok OS tunnel health check
+After=playerok-cloudflared.service
+Wants=playerok-cloudflared.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/playerok-tunnel-guard
-TimeoutStartSec=300
+Environment=PYTHONUNBUFFERED=1

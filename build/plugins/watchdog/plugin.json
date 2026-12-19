@@ -1,0 +1,13 @@
+{
+  "id": "watchdog",
+  "name": "Telegram-сторож",
+  "version": "2.1.0",
+  "description": "Следит за ботом и Raspberry Pi, присылает тревоги в Telegram, умеет перезапускать бота и присылать отчёты.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui",
+  "service": ["playerok-watchdog.service"],
+  "tab": { "id": "watchdog", "title": "Сторож", "icon": "shield", "order": 80 },
+  "license_required": true
+}

@@ -1,0 +1,13 @@
+{
+  "id": "tunnel",
+  "name": "Внешний адрес",
+  "version": "1.0.0",
+  "description": "Cloudflare quick tunnel: доступ к панели из интернета и самовосстановление адреса.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui",
+  "service": ["playerok-cloudflared.service", "playerok-tunnel-guard.timer"],
+  "tab": { "id": "tunnel", "title": "Адрес", "icon": "globe", "order": 60 },
+  "license_required": true
+}

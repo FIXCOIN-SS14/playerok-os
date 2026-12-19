@@ -10,7 +10,7 @@ const arg = (name, def) => {
 };
 
 const root = path.resolve(__dirname, '..');
-const version = arg('version', '1.2');
+const version = arg('version', '1.0.1');
 
 function parseBuildInfo() {
   try {
@@ -77,7 +77,6 @@ if (!fs.existsSync(helper)) {
 
 const parts = version.split('.');
 const semver = parts.length === 2 ? version + '.0' : version;
-
 console.log(`Собираю установщик v${version} (${semver})...`);
 const build = spawnSync(
   'npx',

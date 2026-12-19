@@ -1,0 +1,12 @@
+{
+  "id": "files",
+  "name": "Файлы",
+  "version": "1.0.0",
+  "description": "Файловый менеджер: просмотр, загрузка, скачивание, переименование и удаление файлов на устройстве.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui",
+  "tab": { "id": "files", "title": "Файлы", "icon": "folder", "order": 40 },
+  "license_required": true
+}

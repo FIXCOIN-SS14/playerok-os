@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""Запускает Cloudflare quick tunnel и записывает его адрес в /etc/playerok-tunnel.url.
+
+Служба playerok-cloudflared запускает этот скрипт; при падении cloudflared
+systemd перезапускает службу, а playerok-tunnel-guard следит за живостью URL.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+URL_FILE = Path(os.environ.get("PLAYEROK_TUNNEL_FILE", "/etc/playerok-tunnel.url"))
+CLOUDFLARED = os.environ.get("PLAYEROK_CLOUDFLARED", "/usr/local/bin/cloudflared")
+TARGET = os.environ.get("PLAYEROK_TUNNEL_TARGET", "http://127.0.0.1:80")
+URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+
+def log(msg: str) -> None:
+    print(f"[cloudflared] {msg}", flush=True)
+
+
+def save_url(url: str) -> None:
+    try:
+        tmp = URL_FILE.with_suffix(".tmp")
+        tmp.write_text(url + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, URL_FILE)
+        log(f"внешний адрес: {url}")
+    except OSError as exc:
+        log(f"не удалось записать {URL_FILE}: {exc}")
+
+
+def main() -> int:
+    if not os.access(CLOUDFLARED, os.X_OK):
+        log(f"не найден {CLOUDFLARED}")
+        return 127
+    cmd = [CLOUDFLARED, "tunnel", "--no-autoupdate", "--protocol", "http2",
+           "--url", TARGET]
+    log("запускаю " + " ".join(cmd))
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, start_new_session=False,
+        )
+    except OSError as exc:
+        log(f"запуск не удался: {exc}")
+        return 1
+
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.rstrip("\n")
+        if line:
+            log(line)
+        match = URL_RE.search(line)
+        if match:
+            save_url(match.group(0))
+    rc = proc.wait()
+    log(f"cloudflared завершился с кодом {rc}")
+    return rc if rc else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

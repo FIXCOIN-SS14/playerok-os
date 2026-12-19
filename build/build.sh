@@ -22,8 +22,10 @@ WIFI_COUNTRY="${WIFI_COUNTRY:-RU}"
 BOT_SRC="${BOT_SRC:-$PROJECT/src/playerok-universal}"
 BOT_BACKUP="${BOT_BACKUP:-}"          # пусто = публичная сборка без личных данных
 OS_VERSION="${OS_VERSION:-$(cat "$PROJECT/VERSION" 2>/dev/null | tr -d '[:space:]')}"
-OS_VERSION="${OS_VERSION:-1.2}"
+OS_VERSION="${OS_VERSION:-1.0.1}"
 COMPRESS="${COMPRESS:-1}"
+# Доп. аргументы curl (например, --resolve для CDN при сломанном DNS в WSL).
+CURL_EXTRA_ARGS="${CURL_EXTRA_ARGS:-}"
 
 MNT="$WORK/mnt"
 IMG="$WORK/playerok-os.img"
@@ -35,10 +37,27 @@ ok()   { echo -e "  ${G}✔${N} $*"; }
 warn() { echo -e "  ${Y}⚠${N} $*"; }
 die()  { echo -e "\n  ${R}${B}✘ $*${N}\n"; exit 1; }
 
+# Секреты не должны попадать ни в исходники сборки, ни в образ.
+scan_secrets() {
+    local hits=0 f
+    while IFS= read -r f; do
+        if grep -IqE '[0-9]{8,12}:[A-Za-z0-9_-]{30,}' "$f"; then
+            echo -e "  ${R}✘${N} похоже на токен Telegram: $f"
+            hits=1
+        fi
+        if grep -IqiE 'playerok[_-]?(session|token|cookie)[[:space:]]*[=:]' "$f"; then
+            echo -e "  ${R}✘${N} похоже на cookies/токен Playerok: $f"
+            hits=1
+        fi
+    done < <(find "$@" -type f -size -4M \
+             ! -path '*/__pycache__/*' ! -path '*/venv/*' ! -path '*/.git/*' 2>/dev/null)
+    [ "$hits" -eq 0 ] || die "Найдены личные секреты — сборка остановлена"
+}
+
 download() { # url dest
     local url="$1" dest="$2" i
     for i in 1 2 3; do
-        if curl -fL --retry 5 --retry-all-errors --progress-bar -o "$dest.part" "$url"; then
+        if curl $CURL_EXTRA_ARGS -fL --retry 5 --retry-all-errors --progress-bar -o "$dest.part" "$url"; then
             mv -f "$dest.part" "$dest"
             return 0
         fi
@@ -54,8 +73,15 @@ download() { # url dest
 
 mkdir -p "$CACHE" "$WORK" "$OUT"
 
+log "Проверяю исходники на личные секреты"
+scan_secrets "$HERE/hub" "$HERE/overlay" "$HERE/plugins" "$BOT_SRC"
+ok "Секретов в исходниках нет"
+
 cleanup() {
     set +e
+    if [ -f "$WORK/hosts.orig" ] && mountpoint -q "$MNT" 2>/dev/null; then
+        cp -f "$WORK/hosts.orig" "$MNT/etc/hosts" 2>/dev/null
+    fi
     umount "$MNT/boot/firmware" 2>/dev/null
     umount -R "$MNT/dev" 2>/dev/null
     umount "$MNT/proc" 2>/dev/null
@@ -68,10 +94,19 @@ trap cleanup EXIT
 # ── 1. инструменты хоста ─────────────────────────────────────
 log "Проверяю инструменты сборки"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
-    curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl \
-    >/dev/null
+HOST_TOOLS="curl xz parted mkfs.fat mkfs.ext4 e2fsck rsync file openssl"
+HOST_PACKAGES="curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl"
+MISSING_TOOLS=""
+for tool in $HOST_TOOLS; do
+    command -v "$tool" >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS $tool"
+done
+if [ -z "$MISSING_TOOLS" ]; then
+    ok "Все инструменты уже установлены"
+else
+    log "Устанавливаю:$MISSING_TOOLS"
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends $HOST_PACKAGES >/dev/null
+fi
 ok "Инструменты готовы"
 
 # ── 2. qemu-user + binfmt ────────────────────────────────────
@@ -107,31 +142,45 @@ ok "binfmt зарегистрирован (aarch64, fix-binary)"
 
 # ── 3. базовый образ ────────────────────────────────────────
 log "Скачиваю базовый образ Raspberry Pi OS Lite (Trixie, arm64)"
-XZ="$CACHE/base.img.xz"
+XZ="${BASE_IMG:-$CACHE/base.img.xz}"
 if [ ! -f "$XZ" ]; then
     download "$IMG_URL" "$XZ" || die "Ошибка скачивания образа"
 fi
-EXPECTED=$(curl -fsSL "$IMG_URL.sha256" | awk '{print $1}')
+if [ -n "${EXPECTED_SHA:-}" ]; then
+    EXPECTED="$EXPECTED_SHA"
+else
+    EXPECTED=$(curl $CURL_EXTRA_ARGS -fsSL "$IMG_URL.sha256" | awk '{print $1}')
+fi
 ACTUAL=$(sha256sum "$XZ" | awk '{print $1}')
 [ "$EXPECTED" = "$ACTUAL" ] || die "sha256 базового образа не совпал"
 ok "Базовый образ проверен ($(du -h "$XZ" | cut -f1))"
 
 log "Распаковываю"
-rm -f "$IMG"
-xz -dc "$XZ" > "$IMG"
+if [ "${REUSE_IMG:-0}" = "1" ] && [ -f "$IMG" ]; then
+    ok "Использую уже распакованный образ (REUSE_IMG=1)"
+else
+    rm -f "$IMG"
+    xz -dc "$XZ" > "$IMG"
+fi
 
 # ── 4. расширяем корневой раздел ────────────────────────────
-log "Расширяю образ на $GROW"
-truncate -s "+$GROW" "$IMG"
+if [ "${REUSE_IMG:-0}" = "1" ] && [ -f "$IMG" ]; then
+    ok "Раздел уже расширен (REUSE_IMG=1)"
+else
+    log "Расширяю образ на $GROW"
+    truncate -s "+$GROW" "$IMG"
+fi
 LOOP=$(losetup -f --show -P "$IMG") || die "losetup не сработал"
 partx -u "$LOOP" 2>/dev/null || true
 sleep 1
 [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "Не найдены разделы ${LOOP}p1/p2"
-parted -s "$LOOP" resizepart 2 100% || die "parted resizepart не сработал"
-partx -u "$LOOP" 2>/dev/null || true
-sleep 1
-e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
-resize2fs "${LOOP}p2" || die "resize2fs не сработал"
+if [ "${REUSE_IMG:-0}" != "1" ]; then
+    parted -s "$LOOP" resizepart 2 100% || die "parted resizepart не сработал"
+    partx -u "$LOOP" 2>/dev/null || true
+    sleep 1
+    e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
+    resize2fs "${LOOP}p2" || die "resize2fs не сработал"
+fi
 
 # ── 5. монтирование ─────────────────────────────────────────
 mkdir -p "$MNT"
@@ -141,6 +190,20 @@ mount "${LOOP}p1" "$MNT/boot/firmware" || die "Не удалось смонти�
 ok "Образ смонтирован"
 
 cp -a "$QEMU" "$MNT/usr/bin/qemu-aarch64-static"
+# Временные записи для сборки: в WSL DNS может не резолвить CDN-хосты.
+# В готовый образ они не попадают (восстанавливаем hosts в cleanup).
+cp -a "$MNT/etc/hosts" "$WORK/hosts.orig" 2>/dev/null || true
+cat >> "$MNT/etc/hosts" <<'EOF'
+
+# playerok-build-cache
+93.93.135.117 downloads.raspberrypi.com
+199.232.42.132 deb.debian.org
+151.101.2.132 security.debian.org
+46.235.231.145 archive.raspberrypi.com
+EOF
+if [ -n "${BUILD_HOSTS_FILE:-}" ] && [ -f "$BUILD_HOSTS_FILE" ]; then
+    cat "$BUILD_HOSTS_FILE" >> "$MNT/etc/hosts"
+fi
 mount --rbind /dev "$MNT/dev"
 mount --bind /dev/pts "$MNT/dev/pts" 2>/dev/null || true
 mount -t proc proc "$MNT/proc"
@@ -170,19 +233,38 @@ fi
 ok "qemu работает: arm64 окружение готово"
 
 # ── 6. пакеты ───────────────────────────────────────────────
+if [ "${SKIP_PACKAGES:-0}" = "1" ] && [ -x "$MNT/usr/local/bin/uv" ]; then
+    ok "Системные пакеты уже установлены (SKIP_PACKAGES=1)"
+else
 log "Устанавливаю системные пакеты (несколько минут)"
+chroot_exec dpkg --configure -a || die "dpkg --configure -a завершился ошибкой"
 chroot_exec apt-get update -qq
 chroot_exec apt-get -y -qq \
     -o Dpkg::Options::=--force-confdef \
     -o Dpkg::Options::=--force-confold \
     install --no-install-recommends \
     python3 ca-certificates curl unzip wget jq git nano htop sudo openssh-server \
+    python3-cryptography \
     avahi-daemon libnss-mdns wireless-regdb iw rfkill dnsmasq-base \
     build-essential libxml2-dev libxslt1-dev libssl-dev libffi-dev zlib1g-dev \
-    systemd-timesyncd \
+    systemd-timesyncd fake-hwclock \
     || die "apt-get install завершился ошибкой"
 chroot_exec systemctl disable dnsmasq >/dev/null 2>&1 || true
 ok "Пакеты установлены"
+fi
+
+# ── 7.5 cloudflared (внешний адрес панели) ─────────────────
+log "Ставлю cloudflared (arm64)"
+CLOUDFLARED_URL="${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64}"
+download "$CLOUDFLARED_URL" "$WORK/cloudflared-linux-arm64" \
+    || die "Не удалось скачать cloudflared"
+FILE_DESC=$(file -b "$WORK/cloudflared-linux-arm64" 2>/dev/null || true)
+case "$FILE_DESC" in
+    *aarch64*|*ARM\ aarch64*) : ;;
+    *) die "cloudflared: неожиданный формат ($FILE_DESC)" ;;
+esac
+install -m 0755 "$WORK/cloudflared-linux-arm64" "$MNT/usr/local/bin/cloudflared"
+ok "cloudflared установлен"
 
 # ── 7. пароль ───────────────────────────────────────────────
 # Для публичной сборки пароль не задаётся здесь: при первом запуске
@@ -201,26 +283,20 @@ rsync -a --exclude .git --exclude venv --exclude bot_settings \
       "$BOT_SRC/" "$MNT/root/playerokuniversal/"
 rm -rf "$MNT/root/playerokuniversal/bot_settings"
 
-if [ -n "$BOT_BACKUP" ] && [ -d "$BOT_BACKUP/bot_settings" ]; then
-    log "Вшиваю настройки и данные бота из бэкапа (приватная сборка)"
-    rm -rf "$MNT/root/playerokuniversal/bot_settings" "$MNT/root/playerokuniversal/bot_data"
-    mkdir -p "$MNT/root/playerokuniversal/bot_settings" "$MNT/root/playerokuniversal/bot_data"
-    cp -a "$BOT_BACKUP/bot_settings/." "$MNT/root/playerokuniversal/bot_settings/"
-    if [ -d "$BOT_BACKUP/bot_data" ]; then
-        cp -a "$BOT_BACKUP/bot_data/." "$MNT/root/playerokuniversal/bot_data/"
-    fi
-    rm -f "$MNT/root/playerokuniversal/bot_data/.instance.lock"
-    chmod 600 "$MNT/root/playerokuniversal/bot_settings/config.json" 2>/dev/null || true
-    chown -R root:root "$MNT/root/playerokuniversal"
-    ok "Настройки и данные бота вшиты (аккаунт уже настроен)"
-else
-    ok "Публичная сборка: личные настройки бота не вшиваются (бот потребует токен)"
+if [ -n "${BOT_BACKUP:-}" ]; then
+    die "BOT_BACKUP запрещён: ни одна сборка не должна содержать аккаунт Playerok и личных ботов"
 fi
+ok "Публичная сборка: личные настройки бота не вшиваются (бот потребует токен)"
 
 log "Ставлю uv (arm64)"
-download https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-gnu.tar.gz \
-    "$WORK/uv.tar.gz" \
-    || die "Не удалось скачать uv"
+if [ -n "${UV_TARBALL:-}" ] && [ -f "$UV_TARBALL" ]; then
+    cp -f "$UV_TARBALL" "$WORK/uv.tar.gz"
+    ok "uv взят из $UV_TARBALL"
+else
+    download https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-gnu.tar.gz \
+        "$WORK/uv.tar.gz" \
+        || die "Не удалось скачать uv"
+fi
 rm -rf "$WORK/uv-extract"; mkdir -p "$WORK/uv-extract"
 tar -xzf "$WORK/uv.tar.gz" -C "$WORK/uv-extract"
 UVBIN=$(find "$WORK/uv-extract" -maxdepth 2 -type f -name uv | head -1)
@@ -232,8 +308,15 @@ UVX=$(find "$WORK/uv-extract" -maxdepth 2 -type f -name uvx | head -1)
 UVENV="UV_PYTHON_INSTALL_DIR=/opt/python UV_CACHE_DIR=/root/.cache/uv"
 log "Ставлю Python 3.12 в образ (через qemu, это долго)"
 chroot_exec env $UVENV uv python install 3.12 || die "uv python install не сработал"
-chroot_exec env $UVENV uv venv --seed --python 3.12 /root/playerokuniversal/venv \
-    || die "Не удалось создать venv бота"
+if [ "${BOT_VENV_RESET:-0}" = "1" ]; then
+    chroot_exec rm -rf /root/playerokuniversal/venv /root/.cache/uv
+fi
+if chroot_exec test -x /root/playerokuniversal/venv/bin/python; then
+    ok "venv бота уже создан"
+else
+    chroot_exec env $UVENV uv venv --python 3.12 /root/playerokuniversal/venv \
+        || die "Не удалось создать venv бота"
+fi
 log "Устанавливаю зависимости бота"
 chroot_exec env $UVENV uv pip install \
     --python /root/playerokuniversal/venv/bin/python \
@@ -248,14 +331,32 @@ ok "Окружение бота готово"
 log "Ставлю веб-панель"
 mkdir -p "$MNT/opt/playerok-hub/static/vendor"
 cp -a "$HERE/hub/app.py" "$MNT/opt/playerok-hub/app.py"
-for f in "$HERE"/hub/static/*; do
-    [ -f "$f" ] && cp -a "$f" "$MNT/opt/playerok-hub/static/"
-done
+cp -a "$HERE/hub/plugin_system.py" "$MNT/opt/playerok-hub/plugin_system.py"
+cp -a "$HERE/hub/device_identity.py" "$MNT/opt/playerok-hub/device_identity.py"
+cp -a "$HERE/hub/license_core.py" "$MNT/opt/playerok-hub/license_core.py"
+cp -a "$HERE/hub/static/index.html" "$MNT/opt/playerok-hub/static/"
+cp -a "$HERE/hub/static/app.js" "$MNT/opt/playerok-hub/static/"
+cp -a "$HERE/hub/static/files.js" "$MNT/opt/playerok-hub/static/"
+cp -a "$HERE/hub/static/code.js" "$MNT/opt/playerok-hub/static/"
+cp -a "$HERE/hub/static/plugins.js" "$MNT/opt/playerok-hub/static/"
+cp -a "$HERE/hub/static/style.css" "$MNT/opt/playerok-hub/static/"
+
+# Встроенные плагины (если есть) попадают в образ, но по умолчанию выключены.
+mkdir -p "$MNT/opt/playerok-hub/plugins"
+if [ -d "$HERE/plugins" ]; then
+    cp -a "$HERE/plugins/." "$MNT/opt/playerok-hub/plugins/"
+fi
 
 VENDOR="$MNT/opt/playerok-hub/static/vendor"
 fetch_asset() { # name expected_substr url...
     local name="$1" needle="$2"; shift 2
     local dest="$VENDOR/$name"
+    for src in "$HERE/vendor/$name" "$HERE/hub/static/vendor/$name"; do
+        if [ -s "$src" ]; then
+            cp -f "$src" "$dest"
+            return 0
+        fi
+    done
     for url in "$@"; do
         if curl -fsSL --retry 2 -o "$dest.tmp" "$url" 2>/dev/null && [ -s "$dest.tmp" ] \
            && grep -q -- "$needle" "$dest.tmp"; then
@@ -279,12 +380,16 @@ fetch_asset addon-fit.js "FitAddon" \
     "https://unpkg.com/@xterm/addon-fit@0.10.0/lib/addon-fit.js" \
     || die "Не удалось скачать addon-fit.js"
 
-chroot_exec env $UVENV uv venv --seed --python 3.12 /opt/playerok-hub/venv \
-    || die "Не удалось создать venv панели"
+if chroot_exec test -x /opt/playerok-hub/venv/bin/python; then
+    ok "venv панели уже создан"
+else
+    chroot_exec env $UVENV uv venv --python 3.12 /opt/playerok-hub/venv \
+        || die "Не удалось создать venv панели"
+fi
 log "Ставлю зависимости панели"
 chroot_exec env $UVENV uv pip install \
     --python /opt/playerok-hub/venv/bin/python \
-    fastapi "uvicorn[standard]" httpx \
+    fastapi "uvicorn[standard]" httpx cryptography \
     || die "Зависимости панели не установились"
 chroot_exec /opt/playerok-hub/venv/bin/python -c \
     "import fastapi, uvicorn, httpx, websockets; print('hub deps ok')" \
@@ -292,30 +397,28 @@ chroot_exec /opt/playerok-hub/venv/bin/python -c \
 ok "Веб-панель готова"
 
 # ── 10. overlay (скрипты, сервисы, run.sh) ──────────────────
-log "Ставлю cloudflared (arm64) для внешнего адреса панели"
-download https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64 \
-    "$WORK/cloudflared" || die "Не удалось скачать cloudflared"
-file "$WORK/cloudflared" | grep -q "ARM aarch64\|ARM64" \
-    || die "Скачанный cloudflared не для arm64"
-install -m 0755 "$WORK/cloudflared" "$MNT/usr/local/bin/cloudflared"
-ok "cloudflared установлен"
-
 log "Устанавливаю скрипты и systemd-сервисы"
 cp -a "$HERE/overlay/." "$MNT/"
-for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun pluniversal \
-         playerok-tunnel-guard; do
+for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun \
+         playerok-device-id playerok-plugin playerok-cloudflared-run \
+         playerok-tunnel-guard pluniversal; do
     [ -e "$MNT/usr/local/bin/$f" ] && chmod +x "$MNT/usr/local/bin/$f"
 done
 chmod +x "$MNT/root/playerokuniversal/run.sh"
 
 # Права: файлы из Windows (drvfs) приходят с режимом 0777.
-chmod 644 "$MNT"/etc/systemd/system/playerok*.service 2>/dev/null || true
+chmod 644 "$MNT"/etc/systemd/system/playerok*.service "$MNT"/etc/systemd/system/playerok*.timer 2>/dev/null || true
 chmod 644 "$MNT"/etc/sysctl.d/*.conf 2>/dev/null || true
 find "$MNT/root/playerokuniversal" -xdev ! -type l -exec chmod go-w {} + 2>/dev/null || true
 find "$MNT/opt/playerok-hub" -xdev ! -type l -exec chmod go-w {} + 2>/dev/null || true
-chmod 644 "$MNT/opt/playerok-hub/app.py" "$MNT"/opt/playerok-hub/static/*.html \
+chmod 644 "$MNT/opt/playerok-hub/app.py" "$MNT/opt/playerok-hub/plugin_system.py" \
+          "$MNT/opt/playerok-hub/device_identity.py" \
+          "$MNT/opt/playerok-hub/license_core.py" \
+          "$MNT"/opt/playerok-hub/static/*.html \
           "$MNT"/opt/playerok-hub/static/*.js "$MNT"/opt/playerok-hub/static/*.css \
           "$MNT"/opt/playerok-hub/static/vendor/* 2>/dev/null || true
+find "$MNT/opt/playerok-hub/plugins" -xdev -type f -exec chmod 644 {} + 2>/dev/null || true
+find "$MNT/opt/playerok-hub/plugins" -xdev -type d -exec chmod 755 {} + 2>/dev/null || true
 chmod 644 "$MNT/etc/motd" 2>/dev/null || true
 
 # ── 11. конфигурация системы ────────────────────────────────
@@ -338,6 +441,21 @@ mkdir -p "$MNT/etc/playerok-hub"
 chmod 700 "$MNT/etc/playerok-hub"
 printf '%s\n' "$SECRET" > "$MNT/etc/playerok-hub/secret"
 chmod 600 "$MNT/etc/playerok-hub/secret"
+# Pepper лицензий: только из env или _private, в репозитории его нет.
+PEPPER_SRC=""
+if [ -n "${PLAYEROK_LICENSE_PEPPER:-}" ]; then
+    printf '%s' "$PLAYEROK_LICENSE_PEPPER" > "$MNT/etc/playerok-hub/license_pepper"
+    PEPPER_SRC="env"
+elif [ -f "$PROJECT/../_private/license_pepper.key" ]; then
+    cp -f "$PROJECT/../_private/license_pepper.key" "$MNT/etc/playerok-hub/license_pepper"
+    PEPPER_SRC="file"
+else
+    warn "license pepper не задан — лицензии плагинов не будут проверяться"
+fi
+if [ -n "$PEPPER_SRC" ]; then
+    chmod 600 "$MNT/etc/playerok-hub/license_pepper"
+    ok "license pepper задан ($PEPPER_SRC)"
+fi
 if [ -n "$PASSWORD" ]; then
     printf '%s\n' "$PASSWORD" > "$MNT/etc/playerok-hub/pass"
     chmod 600 "$MNT/etc/playerok-hub/pass"
@@ -375,24 +493,26 @@ touch "$MNT/boot/firmware/ssh"
 rm -f "$MNT"/etc/ssh/ssh_host_*
 chroot_exec systemctl enable ssh >/dev/null 2>&1 || warn "ssh enable не сработал"
 
-# сервисы
-SERVICES="playerok-firstrun.service playerok-hub.service playerok-firstnet.service playerokuniversal.service avahi-daemon.service"
-[ -f "$MNT/etc/systemd/system/playerok-router.service" ] && SERVICES="$SERVICES playerok-router.service"
-[ -f "$MNT/etc/systemd/system/playerok-cloudflared.service" ] && SERVICES="$SERVICES playerok-cloudflared.service"
-[ -f "$MNT/etc/systemd/system/playerok-tunnel-guard.timer" ] && SERVICES="$SERVICES playerok-tunnel-guard.timer"
+# Плагинные службы (cloudflared, router, watchdog) в автозапуск не включаются:
+# их запускает плагин при включении.
+SERVICES="playerok-firstrun.service playerok-hub.service playerok-firstnet.service playerokuniversal.service avahi-daemon.service systemd-timesyncd.service"
 chroot_exec systemctl enable $SERVICES \
     >/dev/null 2>&1 || die "Не удалось включить сервисы"
 # Стандартный мастер первого запуска не нужен: пользователь pi уже создан.
-chroot_exec systemctl disable userconfig.service >/dev/null 2>&1 || true
-for svc in playerok-firstrun playerok-hub playerok-firstnet playerokuniversal ssh; do
+for unit in userconfig.service cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service; do
+    chroot_exec systemctl disable "$unit" >/dev/null 2>&1 || true
+    chroot_exec systemctl mask "$unit" >/dev/null 2>&1 || true
+done
+for svc in playerok-firstrun playerok-hub playerok-firstnet playerokuniversal ssh \
+           systemd-timesyncd; do
     chroot_exec systemctl is-enabled "$svc" >/dev/null 2>&1 || warn "сервис $svc не включён"
 done
-if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
-    chroot_exec systemctl is-enabled playerok-router >/dev/null 2>&1 || warn "сервис playerok-router не включён"
-fi
-for svc in playerok-cloudflared playerok-tunnel-guard.timer; do
-    [ -f "$MNT/etc/systemd/system/$svc" ] || die "В образе нет юнита $svc"
-    chroot_exec systemctl is-enabled "$svc" >/dev/null 2>&1 || die "юнит $svc не включён"
+# Плагинные службы специально выключены до установки/включения плагина.
+for svc in playerok-cloudflared playerok-router; do
+    if [ -f "$MNT/etc/systemd/system/$svc.service" ]; then
+        chroot_exec systemctl is-enabled "$svc" >/dev/null 2>&1 \
+            && warn "сервис $svc включён в автозапуск (должен включаться плагином)"
+    fi
 done
 
 # motd
@@ -405,8 +525,10 @@ cat > "$MNT/etc/motd" <<EOF
   Playerok OS  ·  Raspberry Pi 3
   ────────────────────────────────────────────
   Веб-панель:  http://playerok-os.local  (или IP)
+  Номер устройства: playerok-device-id
   Пароль:      в PLAYEROK-PASSWORD.txt (создаётся при первом запуске)
   Управление:  pluniversal status | log | setup | update
+  Плагины:     playerok-plugin list | install <zip> | enable <id>
   Wi-Fi без сети: точка доступа PlayerokOS / playerok1234
                   панель http://10.42.0.1
 ${ROUTER_MOTD}
@@ -439,14 +561,20 @@ fi
 # ── 11.5 проверка ───────────────────────────────────────────
 log "Проверяю образ"
 for f in /root/playerokuniversal/bot.py /root/playerokuniversal/run.sh \
-         /opt/playerok-hub/app.py /opt/playerok-hub/static/vendor/xterm.js \
+         /opt/playerok-hub/app.py /opt/playerok-hub/plugin_system.py \
+         /opt/playerok-hub/device_identity.py /opt/playerok-hub/license_core.py \
+         /opt/playerok-hub/static/vendor/xterm.js \
          /etc/systemd/system/playerok-hub.service /etc/systemd/system/playerokuniversal.service \
-         /etc/systemd/system/playerok-firstrun.service /usr/local/bin/playerok-firstrun \
-         /usr/local/bin/pluniversal /usr/local/bin/playerok-hotspot \
-         /usr/local/bin/cloudflared /usr/local/bin/playerok-tunnel-guard \
+         /etc/systemd/system/playerok-firstrun.service \
          /etc/systemd/system/playerok-cloudflared.service \
          /etc/systemd/system/playerok-tunnel-guard.service \
          /etc/systemd/system/playerok-tunnel-guard.timer \
+         /etc/systemd/system/playerok-watchdog.service \
+         /usr/local/bin/cloudflared \
+         /usr/local/bin/playerok-firstrun /usr/local/bin/playerok-device-id \
+         /usr/local/bin/playerok-plugin /usr/local/bin/playerok-cloudflared-run \
+         /usr/local/bin/playerok-tunnel-guard \
+         /usr/local/bin/pluniversal /usr/local/bin/playerok-hotspot \
          /etc/playerok-os-version; do
     [ -e "$MNT$f" ] || die "В образе отсутствует $f"
 done
@@ -454,12 +582,23 @@ chroot_exec /root/playerokuniversal/venv/bin/python -m py_compile /root/playerok
     || die "bot.py не компилируется"
 chroot_exec python3 -m py_compile /usr/local/bin/playerok-firstrun \
     || die "playerok-firstrun не компилируется"
-chroot_exec rm -rf /usr/local/bin/__pycache__
+chroot_exec python3 -m py_compile /usr/local/bin/playerok-device-id \
+    /usr/local/bin/playerok-plugin /usr/local/bin/playerok-cloudflared-run \
+    /usr/local/bin/playerok-tunnel-guard \
+    || die "скрипты плагинов/туннеля не компилируются"
+chroot_exec /opt/playerok-hub/venv/bin/python -m py_compile \
+    /opt/playerok-hub/plugin_system.py /opt/playerok-hub/device_identity.py \
+    /opt/playerok-hub/license_core.py \
+    || die "plugin_system/device_identity/license_core не компилируются"
+chroot_exec python3 -c "import cryptography; print('system crypto ok')" \
+    || die "python3-cryptography не установлен"
+chroot_exec rm -rf /usr/local/bin/__pycache__ /opt/playerok-hub/__pycache__
 chroot_exec /opt/playerok-hub/venv/bin/python -c "import sys; sys.path.insert(0, '/opt/playerok-hub'); import app; print('hub import ok')" \
     || die "hub/app.py не импортируется"
 chroot_exec systemctl is-enabled playerok-hub.service >/dev/null || die "playerok-hub не включён"
 chroot_exec systemctl is-enabled playerokuniversal.service >/dev/null || die "playerokuniversal не включён"
 chroot_exec systemctl is-enabled playerok-firstrun.service >/dev/null || die "playerok-firstrun не включён"
+# cloudflared/tunnel-guard запускаются плагином tunnel, не автозапуском образа.
 if [ -f "$MNT/root/playerokuniversal/bot_settings/config.json" ]; then
     if chroot_exec /root/playerokuniversal/venv/bin/python - <<'PYTOKEN'
 import json
@@ -478,6 +617,10 @@ ok "Образ проверен"
 
 # ── 12. чистка ──────────────────────────────────────────────
 log "Чищу образ"
+log "Проверяю образ на личные секреты"
+scan_secrets "$MNT/opt/playerok-hub" "$MNT/root/playerokuniversal" \
+             "$MNT/etc/playerok-hub"
+ok "Секретов в образе нет"
 chroot_exec apt-get clean >/dev/null 2>&1 || true
 rm -rf "$MNT/var/lib/apt/lists"/* "$MNT/root/.cache/uv" "$MNT/root/.cache/pip"
 rm -rf "$MNT/var/log/journal"/* "$MNT/var/cache/apt/archives"/*.deb
@@ -486,6 +629,13 @@ rm -f "$MNT/usr/bin/qemu-aarch64-static" "$MNT/usr/sbin/policy-rc.d"
 rm -f "$MNT"/etc/ssh/ssh_host_*
 rm -f "$MNT/etc/machine-id"
 rm -f "$MNT/root/.bash_history" "$MNT/home/pi/.bash_history"
+# Личный номер и состояние плагинов создаются на устройстве при первом запуске,
+# а не вшиваются в публичный образ.
+rm -f "$MNT/etc/playerok-os/device.json" "$MNT/etc/playerok-os/serial"
+rm -f "$MNT/etc/playerok-hub/plugins.json"
+rm -rf "$MNT/etc/playerok-hub/plugin-data"
+rm -rf "$MNT/etc/playerok-hub/licenses"
+rm -rf "$MNT/opt/playerok-hub/__pycache__" "$MNT/opt/playerok-hub/plugins"/*/__pycache__
 rm -f "$WORK/qemu-static.tmp"
 chmod 755 "$MNT/root/playerokuniversal/run.sh" "$MNT/usr/local/bin/"*
 
@@ -505,6 +655,10 @@ fi
 
 # ── 13. размонтирование ─────────────────────────────────────
 log "Завершаю работу с образом"
+# Убираем временные записи сборки из /etc/hosts.
+if [ -f "$WORK/hosts.orig" ]; then
+    cp -f "$WORK/hosts.orig" "$MNT/etc/hosts"
+fi
 sync
 umount "$MNT/boot/firmware" 2>/dev/null || umount -l "$MNT/boot/firmware" 2>/dev/null || true
 umount -R "$MNT/dev" 2>/dev/null || true
@@ -518,7 +672,6 @@ LOOP=""
 
 # ── 14. упаковка ────────────────────────────────────────────
 SHA_IMG=$(sha256sum "$IMG" | awk '{print $1}')
-IMG_SIZE=$(stat -c %s "$IMG")
 if [ "$COMPRESS" = "1" ]; then
     log "Сжимаю образ (xz, это долго)"
     xz -T2 -6 -k -f "$IMG"
@@ -540,7 +693,6 @@ Playerok OS для Raspberry Pi 3 (arm64)
 Базовый образ: $(basename "$IMG_URL")
 Файл: $(basename "$FINAL")  ($SIZE)
 sha256: $SHA
-Размер образа (несжатый): $IMG_SIZE
 Пользователь SSH: pi
 Пароль: задаётся при первом запуске (PLAYEROK-PASSWORD.txt на SD)
 Веб-панель: http://playerok-os.local

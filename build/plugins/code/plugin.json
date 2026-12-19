@@ -1,0 +1,12 @@
+{
+  "id": "code",
+  "name": "Код",
+  "version": "1.0.0",
+  "description": "Редактор файлов панели: app.py, плагины и статика. Проверка синтаксиса, бэкапы, перезапуск.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui",
+  "tab": { "id": "code", "title": "Код", "icon": "code", "order": 50 },
+  "license_required": true
+}

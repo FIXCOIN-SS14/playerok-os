@@ -19,7 +19,7 @@ async function api(path, opts) {
   });
   let body = null;
   try { body = await res.json(); } catch (e) { body = null; }
-  if (res.status === 401 && !path.startsWith("/api/login") && path !== "/api/password") { showLogin(); throw Object.assign(new Error("Сессия истекла — войдите снова"), { status: 401 }); }
+  if (res.status === 401 && path !== "/api/login" && path !== "/api/password") { showLogin(); throw Object.assign(new Error("Сессия истекла — войдите снова"), { status: 401 }); }
   if (!res.ok) {
     const msg = (body && (body.detail || body.message)) || res.statusText || "Ошибка";
     throw Object.assign(new Error(msg), { status: res.status, body });
@@ -30,20 +30,101 @@ async function api(path, opts) {
 /* ── auth ─────────────────────────────────────────────────────────── */
 
 function showLogin() {
-  $("splash").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("app").classList.add("hidden");
-  state.authed = false;
   stopPolling();
 }
 
 function showApp() {
-  $("splash").classList.add("hidden");
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
-  state.authed = true;
   startPolling();
-  requestAnimationFrame(moveInk);
+  requestAnimationFrame(() => { moveIndicator(true); });
+  loadPluginTabs();
+}
+
+/* ── вкладки плагинов ─────────────────────────────────────────────── */
+
+const PLUGIN_ICONS = {
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 3.5 9A14 14 0 0 1 12 21a14 14 0 0 1-3.5-9A14 14 0 0 1 12 3Z"/>',
+  router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16h.01M11 16h.01M17 9V5M13 7l4-2 4 2"/>',
+  shield: '<path d="M12 3 4 6v6c0 5 3.5 7.5 8 9 4.5-1.5 8-4 8-9V6Z"/><path d="m9 12 2 2 4-4"/>',
+  device: '<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>',
+  plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0ZM12 17v4"/>',
+  default: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4l2.5 2.5"/>',
+};
+
+function pluginIcon(name) {
+  const body = PLUGIN_ICONS[name] || PLUGIN_ICONS.default;
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>";
+}
+
+async function loadPluginTabs() {
+  let list = [];
+  try {
+    const r = await api("/api/plugins");
+    list = (r.plugins || []).filter((p) =>
+      p.enabled && p.tab && p.tab.id && p.tab.title &&
+      (!p.license_required || (p.license && p.license.valid)));
+  } catch (e) {
+    return;
+  }
+  const nav = $("tabs");
+  const anchor = nav && nav.querySelector('[data-tab="plugins"]');
+  const wanted = new Set();
+
+  list.forEach((p) => {
+    const id = "plugin-" + p.id;
+    wanted.add(id);
+    if (!document.querySelector('[data-tab="' + id + '"]')) {
+      const btn = document.createElement("button");
+      btn.className = "tab";
+      btn.dataset.tab = id;
+      btn.innerHTML = pluginIcon(p.tab.icon) + "<span></span>";
+      btn.querySelector("span").textContent = p.tab.title;
+      btn.addEventListener("click", () => switchTab(id));
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(btn, anchor);
+      else nav.appendChild(btn);
+
+      const panel = document.createElement("section");
+      panel.id = "tab-" + id;
+      panel.className = "tab-panel plugin-panel";
+      const frame = document.createElement("iframe");
+      frame.className = "plugin-frame";
+      frame.src = "/plugin/" + encodeURIComponent(p.id) + "/";
+      frame.loading = "lazy";
+      frame.title = p.tab.title;
+      panel.appendChild(frame);
+      const main = document.querySelector("main");
+      const term = document.querySelector("#tab-term");
+      if (main) main.insertBefore(panel, term || null);
+    }
+  });
+
+  document.querySelectorAll("#tabs .tab").forEach((b) => {
+    if (!b.dataset.tab || !b.dataset.tab.startsWith("plugin-")) return;
+    if (!wanted.has(b.dataset.tab)) {
+      const name = b.dataset.tab;
+      b.remove();
+      const panel = $("tab-" + name);
+      if (panel) panel.remove();
+    }
+  });
+
+  // Сортировка по order внутри группы плагинов.
+  if (anchor && anchor.parentNode) {
+    const buttons = Array.from(anchor.parentNode.querySelectorAll('.tab[data-tab^="plugin-"]'));
+    buttons.sort((a, b) => {
+      const pa = list.find((x) => "plugin-" + x.id === a.dataset.tab) || {};
+      const pb = list.find((x) => "plugin-" + x.id === b.dataset.tab) || {};
+      return Number((pa.tab && pa.tab.order) || 100) - Number((pb.tab && pb.tab.order) || 100);
+    });
+    buttons.forEach((b) => anchor.parentNode.insertBefore(b, anchor));
+  }
+  moveIndicator();
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -57,7 +138,6 @@ $("login-form").addEventListener("submit", async (e) => {
     await refreshBot();
   } catch (err) {
     $("login-error").textContent = err.message || "Не удалось войти";
-    const lc = $("login-form"); lc.classList.remove("shake"); void lc.offsetWidth; lc.classList.add("shake");
   }
 });
 
@@ -77,11 +157,11 @@ function switchTab(name) {
   state.tab = name;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
-  moveInk();
-  document.body.classList.toggle("on-term", name === "term");
-  if (name !== "term") document.body.classList.remove("kbd");
+  moveIndicator();
+  const mainEl = document.querySelector("main");
+  if (mainEl) mainEl.scrollTo({ top: 0, behavior: "smooth" });
   if (name === "term") {
-    setTimeout(() => { initTerminal(); if (state.term && !state.ws) connectTerminal(); fitTerminal(); }, 30);
+    setTimeout(() => { initTerminal(); fitTerminal(); }, 30);
   } else if (name === "bot") {
     refreshBot();
     refreshLogs();
@@ -91,6 +171,8 @@ function switchTab(name) {
     if (typeof fmLoad === "function") fmLoad(fm.path);
   } else if (name === "code") {
     if (typeof codeInit === "function") codeInit();
+  } else if (name === "plugins") {
+    if (typeof plLoad === "function") plLoad();
   }
 }
 
@@ -104,13 +186,9 @@ function fmtUptime(sec) {
   return `${m} мин`;
 }
 
-const RC = 2 * Math.PI * 34;
-function gauge(k, pct, text, sub) {
-  pct = Math.max(0, Math.min(100, pct || 0));
-  $("ov-" + k + "-ring").style.strokeDashoffset = RC * (1 - pct / 100);
-  $("g-" + k).dataset.lv = pct > 90 ? "hot" : pct > 70 ? "warn" : "ok";
-  $("ov-" + k).textContent = text;
-  if (sub != null) $("ov-" + k + "-sub").textContent = sub;
+function setBar(el, pct) {
+  el.style.width = Math.max(0, Math.min(100, pct)) + "%";
+  el.className = pct > 90 ? "hot" : pct > 70 ? "warn" : "";
 }
 
 function renderStatus(s) {
@@ -129,30 +207,35 @@ function renderStatus(s) {
   $("ov-net").textContent = w.online ? "есть" : "нет";
   $("ov-net").className = "big " + (w.online ? "good" : "bad");
   $("ov-net-sub").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
-  $("c-bot").classList.toggle("ok", !!b.active); $("c-bot").classList.toggle("bad", !b.active);
-  $("c-net").classList.toggle("ok", !!w.online); $("c-net").classList.toggle("bad", !w.online);
 
-  const cpu = sys.cpu_percent ?? 0;
-  gauge("cpu", cpu, Math.round(cpu) + "%");
+  $("ov-cpu").textContent = (sys.cpu_percent ?? 0) + "%";
+  setBar($("ov-cpu-bar"), sys.cpu_percent ?? 0);
 
   const mem = sys.mem || { total_mb: 0, used_mb: 0, percent: 0 };
-  gauge("mem", mem.percent, Math.round(mem.percent) + "%", mem.used_mb + " / " + mem.total_mb + " МБ");
+  $("ov-mem").textContent = mem.used_mb + " / " + mem.total_mb + " МБ";
+  setBar($("ov-mem-bar"), mem.percent);
 
   const disk = sys.disk || { percent: 0, used_gb: 0, total_gb: 0 };
-  gauge("disk", disk.percent, Math.round(disk.percent) + "%", disk.used_gb + " / " + disk.total_gb + " ГБ");
+  $("ov-disk").textContent = disk.used_gb + " / " + disk.total_gb + " ГБ";
+  setBar($("ov-disk-bar"), disk.percent);
 
-  gauge("temp", sys.temp == null ? 0 : (sys.temp - 30) / 55 * 100, sys.temp == null ? "—" : Math.round(sys.temp) + "°");
+  $("ov-temp").textContent = sys.temp == null ? "—" : sys.temp + " °C";
   $("ov-uptime").textContent = "включён: " + fmtUptime(s.uptime);
 
   $("ov-url").textContent = location.origin;
+  $("ov-wifi").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
+  $("ov-ip").textContent = w.ip || "—";
+  $("ov-host").textContent = s.hostname || "—";
+  if ($("ov-device")) {
+    $("ov-device").textContent = s.device && s.device.number
+      ? "№ " + s.device.number + " · " + s.device.id
+      : "—";
+  }
   const tun = s.tunnel || "", tunEl = $("ov-tunnel");
   if (tunEl) {
     if (tun) tunEl.innerHTML = '<a href="' + escapeHtml(tun) + '" target="_blank" rel="noopener">' + escapeHtml(tun) + "</a>";
     else tunEl.textContent = "не запущен";
   }
-  $("ov-wifi").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
-  $("ov-ip").textContent = w.ip || "—";
-  $("ov-host").textContent = s.hostname || "—";
   $("ver").textContent = s.version ? "v" + s.version : "";
 
   renderWifi(s);
@@ -276,7 +359,7 @@ function renderNetworks(list) {
   list.forEach((n, i) => {
     const row = document.createElement("div");
     row.className = "net";
-    row.style.setProperty("--i", Math.min(i, 12));
+    row.style.animationDelay = Math.min(i, 12) * 40 + "ms";
     row.innerHTML =
       '<div><div class="name">' + escapeHtml(n.ssid) + "</div>" +
       '<div class="sig">' + signalBars(n.signal) + " " + n.signal + "%</div></div>" +
@@ -354,9 +437,9 @@ function initTerminal() {
   }
   const term = new Terminal({
     cursorBlink: true,
-    fontSize: matchMedia("(max-width: 760px)").matches ? 13 : 14,
+    fontSize: 14,
     fontFamily: '"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
-    theme: { background: "#070b10", foreground: "#dbe6ef", cursor: "#35d6a4", selectionBackground: "#2a3a4a" },
+    theme: { background: "#080d13", foreground: "#dbe6ef", cursor: "#2aabee", selectionBackground: "rgba(42,171,238,.3)" },
     scrollback: 4000,
   });
   const fit = new window.FitAddon.FitAddon();
@@ -365,10 +448,9 @@ function initTerminal() {
   state.term = term;
   state.fit = fit;
   fitTerminal();
-  term.onData((d) => sendTerm({ t: "i", d: ctrlMap(d) }));
+  term.onData((d) => sendTerm({ t: "i", d }));
   connectTerminal();
-  const refit = () => { if (state.tab === "term") fitTerminal(); };
-  if (window.ResizeObserver) new ResizeObserver(refit).observe($("terminal")); else window.addEventListener("resize", refit);
+  window.addEventListener("resize", () => { if (state.tab === "term") fitTerminal(); });
 }
 
 function fitTerminal() {
@@ -385,11 +467,10 @@ function connectTerminal() {
   const ws = new WebSocket(proto + "://" + location.host + "/ws/term");
   ws.binaryType = "arraybuffer";
   state.ws = ws;
-  ws.onopen = () => { termDot(true); fitTerminal(); };
+  ws.onopen = () => { fitTerminal(); };
   ws.onmessage = (ev) => { if (state.term) state.term.write(new Uint8Array(ev.data)); };
   ws.onclose = () => {
     if (state.ws !== ws) return;
-    termDot(false);
     if (state.term) state.term.write("\r\n\x1b[31m[соединение закрыто, переподключение…]\x1b[0m\r\n");
     setTimeout(() => { if (state.ws === ws || !state.ws) connectTerminal(); }, 2500);
   };
@@ -399,6 +480,34 @@ function connectTerminal() {
 function sendTerm(obj) {
   if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(obj));
 }
+
+/* ── ui: sliding tab indicator, ripple ────────────────────────────── */
+
+function moveIndicator(instant) {
+  const ind = $("tab-ind");
+  const active = document.querySelector(".tab.active");
+  if (!ind || !active || !active.offsetWidth) return;
+  if (instant) ind.style.transition = "none";
+  ind.style.width = active.offsetWidth + "px";
+  ind.style.transform = "translateX(" + active.offsetLeft + "px)";
+  if (instant) { void ind.offsetWidth; ind.style.transition = ""; }
+}
+window.addEventListener("resize", () => moveIndicator(true));
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => moveIndicator(true));
+
+document.addEventListener("pointerdown", (e) => {
+  const btn = e.target.closest && e.target.closest(".btn");
+  if (!btn || btn.disabled) return;
+  const r = btn.getBoundingClientRect();
+  const size = Math.max(r.width, r.height);
+  const dot = document.createElement("span");
+  dot.className = "ripple";
+  dot.style.width = dot.style.height = size + "px";
+  dot.style.left = e.clientX - r.left - size / 2 + "px";
+  dot.style.top = e.clientY - r.top - size / 2 + "px";
+  btn.appendChild(dot);
+  setTimeout(() => dot.remove(), 650);
+});
 
 /* ── polling ──────────────────────────────────────────────────────── */
 
@@ -413,88 +522,6 @@ function startPolling() {
 function stopPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = null;
-}
-
-/* ── интерфейс: анимации, телефон, экранные клавиши ──────────────── */
-
-function moveInk() {
-  const a = document.querySelector("#tabs .tab.active"), ink = $("ink");
-  if (!a || !ink) return;
-  ink.style.width = a.offsetWidth + "px";
-  ink.style.transform = "translateX(" + a.offsetLeft + "px)";
-}
-window.addEventListener("resize", moveInk);
-
-function termDot(on) { $("term-dot").classList.toggle("on", !!on); }
-
-function ctrlMap(d) {
-  if (!state.ctrl || d.length !== 1) return d;
-  state.ctrl = false;
-  document.querySelector('#term-keys [data-k="ctrl"]').classList.remove("on");
-  const c = d.toUpperCase().charCodeAt(0);
-  return c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : d;
-}
-
-const SEQ = { esc: "\x1b", tab: "\t", cc: "\x03", up: "A", down: "B", right: "C", left: "D" };
-$("term-keys").addEventListener("mousedown", (e) => e.preventDefault());
-$("term-keys").addEventListener("click", (e) => {
-  const b = e.target.closest("button");
-  if (!b) return;
-  const k = b.dataset.k;
-  if (k === "ctrl") {
-    state.ctrl = !state.ctrl;
-    b.classList.toggle("on", state.ctrl);
-  } else if (["up", "down", "left", "right"].includes(k)) {
-    const app = state.term && state.term.modes && state.term.modes.applicationCursorKeysMode;
-    sendTerm({ t: "i", d: (app ? "\x1bO" : "\x1b[") + SEQ[k] });
-  } else if (SEQ[k]) {
-    sendTerm({ t: "i", d: SEQ[k] });
-  } else if (b.dataset.c) {
-    sendTerm({ t: "i", d: b.dataset.c });
-  }
-  if (state.term) state.term.focus();
-});
-
-// подсветка карточки за курсором (только на устройствах с мышью)
-if (matchMedia("(hover: hover)").matches) {
-  document.addEventListener("pointermove", (e) => {
-    const c = e.target.closest && e.target.closest(".card");
-    if (!c) return;
-    const r = c.getBoundingClientRect();
-    c.style.setProperty("--mx", e.clientX - r.left + "px");
-    c.style.setProperty("--my", e.clientY - r.top + "px");
-  });
-}
-
-// волна на кнопках
-document.addEventListener("pointerdown", (e) => {
-  const b = e.target.closest && e.target.closest(".btn");
-  if (!b) return;
-  const r = b.getBoundingClientRect(), s = document.createElement("span");
-  s.className = "rip";
-  s.style.left = e.clientX - r.left + "px";
-  s.style.top = e.clientY - r.top + "px";
-  b.appendChild(s);
-  setTimeout(() => s.remove(), 600);
-});
-
-// не опрашиваем сервер, пока вкладка в фоне (экономит батарею телефона)
-document.addEventListener("visibilitychange", () => {
-  if (!state.authed) return;
-  if (document.hidden) stopPolling(); else { refreshStatus(); startPolling(); }
-});
-
-// экранная клавиатура на телефоне: терминал занимает всё свободное место
-if (window.visualViewport) {
-  const vv = window.visualViewport;
-  const upd = () => {
-    const kb = vv.scale < 1.02 && window.innerHeight - vv.height > 120 && state.tab === "term";
-    document.body.classList.toggle("kbd", kb);
-    document.documentElement.style.setProperty("--vh", kb ? vv.height + "px" : "100dvh");
-    if (kb) window.scrollTo(0, 0);
-  };
-  vv.addEventListener("resize", upd);
-  vv.addEventListener("scroll", upd);
 }
 
 /* ── boot ─────────────────────────────────────────────────────────── */

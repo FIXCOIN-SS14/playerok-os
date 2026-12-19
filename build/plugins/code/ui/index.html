@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Код — Playerok OS</title>
+<style>
+:root{--bg:#0a1017;--card:rgba(30,41,56,.55);--line:rgba(255,255,255,.09);--text:#f4f7fb;--muted:rgba(190,205,222,.62);--accent:#2aabee;--danger:#ff453a;--green:#32d74b;--r:18px}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent;color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+body{padding:2px 2px 18px}
+.hidden{display:none!important}
+.muted{color:var(--muted);font-size:13px}
+.row{display:flex;align-items:center;gap:10px}.row.space{justify-content:space-between}.row.wrap{flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;backdrop-filter:blur(22px) saturate(160%)}
+.card-title{color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;margin-bottom:8px}
+.btn{background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--line);padding:8px 13px;border-radius:11px;font:inherit;cursor:pointer;transition:.2s}
+.btn:hover{background:rgba(255,255,255,.1);border-color:rgba(42,171,238,.4)}
+.btn.small{padding:6px 10px;font-size:13px}
+.btn.primary{background:linear-gradient(135deg,#2aabee,#1c93d6);border:0;color:#fff;font-weight:600}
+.code-select{max-width:320px;min-width:200px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--text);padding:9px 11px;border-radius:10px;font:inherit}
+.code-wrap{display:flex;height:calc(100dvh - 230px);min-height:320px;margin-top:14px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:rgba(4,7,10,.78)}
+.code-lines{margin:0;padding:12px 8px 12px 12px;min-width:54px;text-align:right;color:#4d6072;background:rgba(255,255,255,.02);border-right:1px solid var(--line);font:12.5px/1.55 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow:hidden;white-space:pre;user-select:none}
+#code-area{flex:1;min-width:0;border:0;outline:0;resize:none;background:transparent;color:#dbe6ef;padding:12px 14px;font:12.5px/1.55 ui-monospace,"Cascadia Mono",Consolas,monospace;tab-size:2;white-space:pre;overflow:auto;caret-color:var(--accent)}
+.code-note{margin-top:10px;line-height:1.55;font-size:12.5px;color:var(--muted)}
+.toast{position:fixed;left:50%;top:12px;transform:translate(-50%,-140%);background:rgba(40,52,70,.9);border:1px solid var(--line);padding:10px 18px;border-radius:14px;opacity:0;transition:.3s;z-index:100}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.err{border-color:rgba(255,69,58,.4)}.toast.ok{border-color:rgba(50,215,75,.35)}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row space wrap">
+    <div>
+      <div class="card-title">Редактор панели</div>
+      <div class="muted" id="code-hint">Файлы сайта и сервера</div>
+    </div>
+    <div class="row wrap">
+      <select id="code-select" class="code-select"></select>
+      <button class="btn small" id="code-reload">Открыть</button>
+      <button class="btn small primary" id="code-save">Сохранить</button>
+      <button class="btn small" id="code-restart">Перезапустить панель</button>
+    </div>
+  </div>
+  <div class="code-wrap">
+    <pre id="code-lines" class="code-lines" aria-hidden="true"></pre>
+    <textarea id="code-area" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
+  </div>
+  <div class="row space wrap">
+    <span class="muted" id="code-status">—</span>
+    <span class="muted" id="code-meta"></span>
+  </div>
+  <div class="code-note">Правки HTML/JS/CSS применяются после обновления. После правки app.py нажмите «Перезапустить панель». Бэкапы — в /opt/playerok-hub/.backups.</div>
+</div>
+<div id="toast" class="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

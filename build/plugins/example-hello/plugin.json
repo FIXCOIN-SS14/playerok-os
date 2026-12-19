@@ -1,0 +1,10 @@
+{
+  "id": "example-hello",
+  "name": "Пример плагина",
+  "version": "1.0.0",
+  "description": "Демонстрация API плагинов: страница и защищённый эндпоинт /api/plugin/example-hello/ping.",
+  "author": "Playerok OS",
+  "api": 1,
+  "backend": "plugin.py",
+  "ui": "ui"
+}

@@ -1,0 +1,127 @@
+#!/usr/bin/python3
+"""Playerok OS — управление плагинами из консоли.
+
+  playerok-plugin list
+  playerok-plugin install <файл.zip> [--update] [--enable]
+  playerok-plugin enable <id>
+  playerok-plugin disable <id>
+  playerok-plugin remove <id>
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/opt/playerok-hub")
+
+try:
+    import license_core
+    import plugin_system
+except Exception as exc:  # noqa: BLE001
+    print(f"plugin_system недоступен: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def usage() -> int:
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return usage()
+    cmd, rest = argv[0], argv[1:]
+
+    if cmd == "list":
+        plugins = plugin_system.list_plugins()
+        if not plugins:
+            print("Плагинов нет.")
+            return 0
+        for p in plugins:
+            mark = "[вкл]" if p.get("enabled") else "[выкл]"
+            lic = p.get("license") or {}
+            lic_note = ""
+            if p.get("license_required"):
+                lic_note = "  лицензия: " + (lic.get("message") or "—")
+            print(f"{mark:7} {p['id']:16} {p['version']:10} {p['name']}{lic_note}")
+            if p.get("error"):
+                print(f"        ошибка: {p['error']}")
+            if p.get("load_error"):
+                print(f"        не загружен: {p['load_error']}")
+        return 0
+
+    if cmd == "install":
+        if not rest:
+            return usage()
+        archive = Path(rest[0])
+        if not archive.is_file():
+            print(f"Файл не найден: {archive}", file=sys.stderr)
+            return 1
+        try:
+            result = plugin_system.install_zip(
+                archive.read_bytes(), update="--update" in rest)
+        except plugin_system.PluginError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            return 1
+        print(f"Установлен {result['id']} v{result['version']}")
+        if "--enable" in rest:
+            try:
+                res = plugin_system.set_enabled(result["id"], True)
+            except plugin_system.PluginError as exc:
+                print(f"Не удалось включить: {exc}", file=sys.stderr)
+                return 1
+            for warning in res.get("warnings", []):
+                print(f"  ⚠ {warning}", file=sys.stderr)
+            print("Включён" + (" (панель перезапускается)" if res.get("restart_required") else ""))
+            if res.get("restart_required"):
+                plugin_system.restart_hub(2)
+        return 0
+
+    if cmd in ("enable", "disable"):
+        if not rest:
+            return usage()
+        pid = rest[0]
+        try:
+            result = plugin_system.set_enabled(pid, cmd == "enable")
+        except plugin_system.PluginError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            return 1
+        for warning in result.get("warnings", []):
+            print(f"  ⚠ {warning}", file=sys.stderr)
+        print(f"{pid}: {'включён' if result['enabled'] else 'выключен'}")
+        if result.get("restart_required"):
+            print("Панель перезапускается…")
+            plugin_system.restart_hub(2)
+        return 0
+
+    if cmd == "license":
+        if len(rest) < 2:
+            return usage()
+        pid, path = rest[0], Path(rest[1])
+        if not path.is_file():
+            print(f"Файл не найден: {path}", file=sys.stderr)
+            return 1
+        try:
+            result = license_core.store(pid, path.read_text(encoding="utf-8", errors="strict"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Лицензия не подошла: {exc}", file=sys.stderr)
+            return 1
+        print(f"{pid}: лицензия установлена ({result.get('device', '')})")
+        return 0
+
+    if cmd == "remove":
+        if not rest:
+            return usage()
+        try:
+            result = plugin_system.remove_plugin(rest[0])
+        except plugin_system.PluginError as exc:
+            print(f"Ошибка: {exc}", file=sys.stderr)
+            return 1
+        print(f"{result['id']}: удалён")
+        if result.get("restart_required"):
+            plugin_system.restart_hub(2)
+        return 0
+
+    return usage()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

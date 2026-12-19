@@ -3,105 +3,136 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#070b10">
-<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b1118">
+<meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Playerok OS</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23070b10'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%2335d6a4'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/vendor/xterm.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="bg" aria-hidden="true"><i class="blob b1"></i><i class="blob b2"></i><i class="blob b3"></i><i class="gridl"></i></div>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-  <linearGradient id="gok" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#35d6a4"/><stop offset="1" stop-color="#4aa8ff"/></linearGradient>
-  <linearGradient id="gwarn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f5c451"/><stop offset="1" stop-color="#ff9f43"/></linearGradient>
-  <linearGradient id="ghot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6b6b"/><stop offset="1" stop-color="#ff4d8d"/></linearGradient>
-  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
-  <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13.5v1M15 13.5v1"/><circle cx="12" cy="3.5" r="1"/></symbol>
-  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></symbol>
-  <symbol id="i-term" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></symbol>
-  <symbol id="i-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10"/></symbol>
-  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
-  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></symbol>
-  <symbol id="i-code" viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></symbol>
-</defs></svg>
+<div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
 
-<div id="splash"><div class="logo"><span class="dot"></span>Playerok <b>OS</b></div></div>
-
-<div id="login" class="login-wrap hidden">
+<div id="login" class="login-wrap">
   <form id="login-form" class="login-card" autocomplete="on">
-    <div class="logo"><span class="dot"></span>Playerok <b>OS</b></div>
-    <p class="muted">Пароль — в файле <code>PLAYEROK-PASSWORD.txt</code> на загрузочном разделе SD-карты.</p>
+    <div class="app-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/><path d="m8.5 9 2 1.8-2 1.8M13 12.6h2.5"/></svg>
+    </div>
+    <div class="logo">Playerok <b>OS</b></div>
+    <p class="muted center">Пароль — в файле <code>PLAYEROK-PASSWORD.txt</code> на загрузочном разделе SD-карты.</p>
     <input id="login-pass" type="password" placeholder="Пароль" autocomplete="current-password" required>
-    <button class="btn primary" type="submit">Войти</button>
+    <button class="btn primary big-btn" type="submit">Войти</button>
     <div id="login-error" class="error"></div>
+    <a class="tg-pill" href="https://t.me/plagin_playerok_os_agent" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.9 4.3 18.6 19.6c-.2 1.1-.9 1.4-1.8.9l-5-3.7-2.4 2.3c-.3.3-.5.5-1 .5l.4-5.1 9.3-8.4c.4-.4-.1-.6-.6-.2L5.9 13.1 1 11.6c-1.1-.3-1.1-1 .2-1.5L20.4 2.7c.9-.3 1.7.2 1.5 1.6Z"/></svg>
+      @plagin_playerok_os_agent
+    </a>
   </form>
 </div>
 
 <div id="app" class="hidden">
   <header>
-    <div class="brand"><span class="dot"></span>Playerok <b>OS</b></div>
+    <div class="brand">
+      <span class="brand-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/></svg></span>
+      <span>Playerok <b>OS</b></span>
+    </div>
     <nav id="tabs">
-      <i id="ink" class="ink"></i>
-      <button data-tab="overview" class="tab active"><svg class="ic"><use href="#i-grid"/></svg><span>Обзор</span></button>
-      <button data-tab="bot" class="tab"><svg class="ic"><use href="#i-bot"/></svg><span>Бот</span></button>
-      <button data-tab="wifi" class="tab"><svg class="ic"><use href="#i-wifi"/></svg><span>Wi-Fi</span></button>
-      <button data-tab="files" class="tab"><svg class="ic"><use href="#i-folder"/></svg><span>Файлы</span></button>
-      <button data-tab="code" class="tab"><svg class="ic"><use href="#i-code"/></svg><span>Код</span></button>
-      <button data-tab="term" class="tab"><svg class="ic"><use href="#i-term"/></svg><span>Терминал</span></button>
+      <i id="tab-ind" class="tab-ind"></i>
+      <button data-tab="overview" class="tab active">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>
+        <span>Обзор</span>
+      </button>
+      <button data-tab="bot" class="tab">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3.5"/><path d="M12 4v4M9 13.5v1M15 13.5v1"/><circle cx="12" cy="3.5" r="1"/></svg>
+        <span>Бот</span>
+      </button>
+      <button data-tab="wifi" class="tab">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9a15 15 0 0 1 19 0M5.5 12.5a10.5 10.5 0 0 1 13 0M8.6 16a6 6 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r=".8" fill="currentColor"/></svg>
+        <span>Wi-Fi</span>
+      </button>
+      <button data-tab="plugins" class="tab">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0ZM12 17v4"/></svg>
+        <span>Плагины</span>
+      </button>
+      <button data-tab="term" class="tab">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7.5 10 2.5 2-2.5 2M12.5 14.5h4"/></svg>
+        <span>Терминал</span>
+      </button>
     </nav>
     <div class="head-right">
       <span id="online-badge" class="badge">…</span>
-      <button id="btn-logout" class="icon-btn" title="Выйти"><svg class="ic"><use href="#i-power"/></svg></button>
+      <button id="btn-logout" class="icon-btn" title="Выйти" aria-label="Выйти">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
+      </button>
     </div>
   </header>
 
   <main>
     <section id="tab-overview" class="tab-panel active">
-      <div class="grid g2">
-        <div class="card stat" id="c-bot">
-          <div class="stat-ic"><svg class="ic"><use href="#i-bot"/></svg></div>
-          <div><div class="card-title">Бот</div><div class="big" id="ov-bot">—</div><div class="muted" id="ov-bot-sub">—</div></div>
-        </div>
-        <div class="card stat" id="c-net">
-          <div class="stat-ic"><svg class="ic"><use href="#i-globe"/></svg></div>
-          <div><div class="card-title">Интернет</div><div class="big" id="ov-net">—</div><div class="muted" id="ov-net-sub"></div></div>
-        </div>
-      </div>
 
-      <div class="grid g4">
-        <div class="card gauge" id="g-cpu"><div class="card-title">CPU</div>
-          <div class="ring-wrap"><svg class="ring" viewBox="0 0 80 80"><circle class="trk" cx="40" cy="40" r="34"/><circle class="val" id="ov-cpu-ring" cx="40" cy="40" r="34" stroke-dasharray="213.63" stroke-dashoffset="213.63"/></svg><div class="ring-num" id="ov-cpu">—</div></div>
-          <div class="muted" id="ov-cpu-sub">нагрузка</div></div>
-        <div class="card gauge" id="g-mem"><div class="card-title">Память</div>
-          <div class="ring-wrap"><svg class="ring" viewBox="0 0 80 80"><circle class="trk" cx="40" cy="40" r="34"/><circle class="val" id="ov-mem-ring" cx="40" cy="40" r="34" stroke-dasharray="213.63" stroke-dashoffset="213.63"/></svg><div class="ring-num" id="ov-mem">—</div></div>
-          <div class="muted" id="ov-mem-sub">&nbsp;</div></div>
-        <div class="card gauge" id="g-disk"><div class="card-title">Диск</div>
-          <div class="ring-wrap"><svg class="ring" viewBox="0 0 80 80"><circle class="trk" cx="40" cy="40" r="34"/><circle class="val" id="ov-disk-ring" cx="40" cy="40" r="34" stroke-dasharray="213.63" stroke-dashoffset="213.63"/></svg><div class="ring-num" id="ov-disk">—</div></div>
-          <div class="muted" id="ov-disk-sub">&nbsp;</div></div>
-        <div class="card gauge" id="g-temp"><div class="card-title">Температура</div>
-          <div class="ring-wrap"><svg class="ring" viewBox="0 0 80 80"><circle class="trk" cx="40" cy="40" r="34"/><circle class="val" id="ov-temp-ring" cx="40" cy="40" r="34" stroke-dasharray="213.63" stroke-dashoffset="213.63"/></svg><div class="ring-num" id="ov-temp">—</div></div>
-          <div class="muted" id="ov-uptime">&nbsp;</div></div>
+      <a class="tg-card" href="https://t.me/plagin_playerok_os_agent" target="_blank" rel="noopener">
+        <span class="tg-ico">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.9 4.3 18.6 19.6c-.2 1.1-.9 1.4-1.8.9l-5-3.7-2.4 2.3c-.3.3-.5.5-1 .5l.4-5.1 9.3-8.4c.4-.4-.1-.6-.6-.2L5.9 13.1 1 11.6c-1.1-.3-1.1-1 .2-1.5L20.4 2.7c.9-.3 1.7.2 1.5 1.6Z"/></svg>
+        </span>
+        <span class="tg-text">
+          <b>Плагины на OS</b>
+          <small>@plagin_playerok_os_agent</small>
+        </span>
+        <span class="tg-go">Открыть
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+        </span>
+      </a>
+
+      <div class="grid">
+        <div class="card">
+          <div class="card-title">Бот</div>
+          <div class="big" id="ov-bot">—</div>
+          <div class="muted" id="ov-bot-sub">—</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Интернет</div>
+          <div class="big" id="ov-net">—</div>
+          <div class="muted" id="ov-net-sub"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">CPU</div>
+          <div class="big" id="ov-cpu">—</div>
+          <div class="bar"><i id="ov-cpu-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Память</div>
+          <div class="big" id="ov-mem">—</div>
+          <div class="bar"><i id="ov-mem-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Диск</div>
+          <div class="big" id="ov-disk">—</div>
+          <div class="bar"><i id="ov-disk-bar"></i></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Температура</div>
+          <div class="big" id="ov-temp">—</div>
+          <div class="muted" id="ov-uptime"></div>
+        </div>
       </div>
 
       <div class="card wide">
         <div class="card-title">Подключение</div>
         <div class="kv"><span>Адрес панели</span><b id="ov-url">—</b></div>
-        <div class="kv"><span>Внешний адрес</span><b id="ov-tunnel">—</b></div>
-        <div class="kv"><span>Страница адреса</span><b><a href="/go" target="_blank" rel="noopener">/go</a></b></div>
         <div class="kv"><span>Wi-Fi</span><b id="ov-wifi">—</b></div>
         <div class="kv"><span>IP-адрес</span><b id="ov-ip">—</b></div>
         <div class="kv"><span>Имя устройства</span><b id="ov-host">—</b></div>
+        <div class="kv"><span>Номер устройства</span><b id="ov-device">—</b></div>
+        <div class="kv"><span>Внешний адрес</span><b id="ov-tunnel">—</b></div>
+        <div class="kv"><span>Страница адреса</span><b><a href="/go" target="_blank" rel="noopener">/go</a></b></div>
       </div>
     </section>
 
     <section id="tab-bot" class="tab-panel">
       <div class="card wide">
-        <div class="row space wrap">
+        <div class="row space wrap-m">
           <div>
             <div class="card-title">Telegram-бот</div>
             <div class="big" id="bot-state">—</div>
@@ -113,7 +144,7 @@
             <button class="btn danger" id="btn-bot-stop">Остановить</button>
           </div>
         </div>
-        <label class="switch"><input type="checkbox" id="bot-autostart"><i class="sw"></i>Автозапуск при включении</label>
+        <label class="switch"><input type="checkbox" id="bot-autostart"><span class="ios-sw"></span> Автозапуск при включении</label>
       </div>
 
       <div class="card wide">
@@ -130,7 +161,7 @@
             <input id="cfg-api" placeholder="https://api.telegram.org">
           </div>
         </div>
-        <div class="row pad-top wrap">
+        <div class="row pad-top">
           <button class="btn primary" id="btn-save-cfg">Сохранить</button>
           <span class="muted" id="cfg-status"></span>
         </div>
@@ -147,7 +178,7 @@
 
     <section id="tab-wifi" class="tab-panel">
       <div class="card wide">
-        <div class="row space wrap">
+        <div class="row space wrap-m">
           <div>
             <div class="card-title">Сеть</div>
             <div class="big" id="wifi-state">—</div>
@@ -174,82 +205,55 @@
       </div>
     </section>
 
-    <section id="tab-files" class="tab-panel">
-      <div class="card wide">
-        <div class="row space wrap">
-          <div class="crumbs" id="fm-crumbs"></div>
-          <div class="row wrap">
-            <button class="btn small" id="fm-up" title="На уровень выше">↑</button>
-            <button class="btn small" id="fm-refresh" title="Обновить">⟳</button>
-            <button class="btn small" id="fm-mkdir">Новая папка</button>
-            <button class="btn small primary" id="fm-upload">Загрузить</button>
-            <input type="file" id="fm-file" multiple hidden>
-          </div>
-        </div>
-        <div id="fm-drop" class="dropzone">
-          <div id="fm-list" class="fmlist"></div>
-          <div class="drophint">Перетащите файлы сюда<span id="fm-free"></span></div>
-        </div>
-        <div id="fm-up-status" class="uplist"></div>
-      </div>
-    </section>
-
-    <section id="tab-code" class="tab-panel">
+    <section id="tab-plugins" class="tab-panel">
       <div class="card wide">
         <div class="row space wrap">
           <div>
-            <div class="card-title">Редактор панели</div>
-            <div class="muted" id="code-hint">Файлы сайта и сервера</div>
+            <div class="card-title">Плагины</div>
+            <div class="muted" id="pl-hint">Расширения системы: включаются и выключаются по отдельности</div>
           </div>
           <div class="row wrap">
-            <select id="code-select" class="code-select"></select>
-            <button class="btn small" id="code-reload" title="Перечитать файл с диска">Открыть</button>
-            <button class="btn small primary" id="code-save" title="Ctrl+S">Сохранить</button>
-            <button class="btn small" id="code-restart">Перезапустить панель</button>
+            <button class="btn small" id="pl-refresh">Обновить</button>
+            <button class="btn small primary" id="pl-install">Установить .zip</button>
+            <input type="file" id="pl-file" accept=".zip,application/zip" hidden>
           </div>
         </div>
-        <div class="code-wrap">
-          <pre id="code-lines" class="code-lines" aria-hidden="true"></pre>
-          <textarea id="code-area" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
-        </div>
+        <div id="pl-list" class="pluginlist"><div class="muted">Загрузка…</div></div>
+        <div class="muted code-note">Плагины лежат в <code>/opt/playerok-hub/plugins</code>. После включения
+          или выключения плагина с серверной частью панель перезапускается автоматически.</div>
+      </div>
+
+      <div class="card wide">
         <div class="row space wrap">
-          <span class="muted" id="code-status">—</span>
-          <span class="muted" id="code-meta"></span>
+          <div>
+            <div class="card-title">Номер устройства</div>
+            <div class="big device-num" id="pl-device-number">—</div>
+            <div class="muted" id="pl-device-id">—</div>
+          </div>
+          <button class="btn small" id="pl-device-copy">Скопировать</button>
         </div>
-        <div class="muted code-note">Правки HTML/JS/CSS применяются после обновления страницы (Ctrl+F5).
-          После правки <code>app.py</code> нажмите «Перезапустить панель». Предыдущая версия каждого файла
-          сохраняется в <code>/opt/playerok-hub/.backups</code>.</div>
+        <div class="muted code-note">Постоянный номер этого Raspberry Pi. При переустановке на том же
+          устройстве он сохраняется, на другом — меняется.</div>
       </div>
     </section>
 
     <section id="tab-term" class="tab-panel term-panel">
-      <div id="terminal"></div>
-      <div id="term-keys" class="tkeys">
-        <button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="ctrl">Ctrl</button><button data-k="cc">^C</button>
-        <button data-k="up">↑</button><button data-k="down">↓</button><button data-k="left">←</button><button data-k="right">→</button>
-        <button data-c="/">/</button><button data-c="-">-</button><button data-c="|">|</button><button data-c="~">~</button>
+      <div class="term-win">
+        <div class="term-bar"><i class="r"></i><i class="y"></i><i class="g"></i><span>root@playerok-os</span></div>
+        <div id="terminal"></div>
       </div>
-      <div class="term-note muted"><span class="tdot" id="term-dot"></span>Полноценная консоль root. Управление ботом: <code>pluniversal</code></div>
+      <div class="term-note muted">Полноценная консоль root. Управление ботом: <code>pluniversal</code></div>
     </section>
   </main>
 
   <footer>
-    <span class="muted">Playerok OS <span id="ver"></span></span>
-    <div class="row wrap">
+    <span class="muted">Playerok OS <span id="ver"></span> · <a class="foot-link" href="https://t.me/plagin_playerok_os_agent" target="_blank" rel="noopener">Telegram-агент</a></span>
+    <div class="row">
       <button class="btn small" id="btn-pass">Сменить пароль</button>
       <button class="btn small" id="btn-reboot">Перезагрузка</button>
       <button class="btn small danger" id="btn-shutdown">Выключить</button>
     </div>
   </footer>
-
-  <nav class="bnav" id="tabs-m">
-    <button data-tab="overview" class="tab active"><svg class="ic"><use href="#i-grid"/></svg><span>Обзор</span></button>
-    <button data-tab="bot" class="tab"><svg class="ic"><use href="#i-bot"/></svg><span>Бот</span></button>
-    <button data-tab="wifi" class="tab"><svg class="ic"><use href="#i-wifi"/></svg><span>Wi-Fi</span></button>
-      <button data-tab="files" class="tab"><svg class="ic"><use href="#i-folder"/></svg><span>Файлы</span></button>
-    <button data-tab="code" class="tab"><svg class="ic"><use href="#i-code"/></svg><span>Код</span></button>
-    <button data-tab="term" class="tab"><svg class="ic"><use href="#i-term"/></svg><span>Терминал</span></button>
-  </nav>
 
   <div id="toast" class="toast"></div>
 </div>
@@ -257,7 +261,6 @@
 <script src="/static/vendor/xterm.js"></script>
 <script src="/static/vendor/addon-fit.js"></script>
 <script src="/static/app.js"></script>
-<script src="/static/files.js"></script>
-<script src="/static/code.js"></script>
+<script src="/static/plugins.js"></script>
 </body>
 </html>

@@ -41,6 +41,10 @@ def main() -> int:
     if DONE.exists():
         return 0
 
+    # Личный номер устройства создаётся до всего остального: он нужен панели,
+    # консоли и файлу с паролем.
+    run(["/usr/local/bin/playerok-device-id", "--ensure"], 20)
+
     profile = {}
     if PROFILE.exists():
         try:
@@ -69,9 +73,14 @@ def main() -> int:
         log("пароль панели и SSH задан")
 
     if generated:
+        device = ""
+        rc, out, err = run(["/usr/local/bin/playerok-device-id"], 15)
+        if rc == 0:
+            device = out
         PASSWORD_FILE.write_text(
             "Playerok OS — данные доступа\n"
             "============================\n\n"
+            f"Номер устройства:  {device or '—'}\n"
             f"Пароль веб-панели: {password}\n"
             f"Пароль SSH (pi):   {password}\n\n"
             "Смените пароль в панели после первого входа.\n",

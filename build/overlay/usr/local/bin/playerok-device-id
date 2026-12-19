@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+"""Playerok OS — показать личный номер устройства.
+
+Использование:
+  playerok-device-id            # № 48219375 · PLK-AB12-CD34
+  playerok-device-id --json     # полный JSON
+  playerok-device-id --ensure   # создать номер, если его ещё нет (тихо)
+"""
+import json
+import sys
+
+sys.path.insert(0, "/opt/playerok-hub")
+
+try:
+    import device_identity
+except Exception as exc:  # noqa: BLE001
+    print(f"device_identity недоступен: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def main() -> int:
+    args = set(sys.argv[1:])
+    data = device_identity.read_or_create()
+    if "--ensure" in args:
+        return 0
+    if "--json" in args:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    elif "--number" in args:
+        print(data.get("number", ""))
+    elif "--id" in args:
+        print(data.get("id", ""))
+    else:
+        print(device_identity.display(data))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

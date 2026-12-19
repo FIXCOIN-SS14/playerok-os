@@ -35,3 +35,8 @@ installer/helper/build/
 .DS_Store
 Thumbs.db
 *.log
+
+# лицензии и приватные ключи
+*.license
+_private/
+licenses/

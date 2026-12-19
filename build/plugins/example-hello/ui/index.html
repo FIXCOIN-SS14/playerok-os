@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пример плагина — Playerok OS</title>
+<style>
+:root{--bg:#070b10;--card:#0e151d;--line:#1e2a37;--text:#dbe6ef;--muted:#8296a8;--accent:#35d6a4}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif}
+.card{width:min(560px,100%);background:var(--card);border:1px solid var(--line);border-radius:18px;padding:26px}
+h1{font-size:20px;margin:0 0 8px}
+p{color:var(--muted);margin:0 0 18px}
+pre{background:#0a1118;border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto;color:var(--accent)}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Пример плагина</h1>
+  <p>Страница отдаётся из папки плагина, API — из его серверной части.</p>
+  <pre id="out">Проверяю…</pre>
+  <p><a href="/">← Вернуться в панель</a></p>
+</div>
+<script>
+fetch("/api/plugin/example-hello/ping", { credentials: "same-origin" })
+  .then((r) => r.json())
+  .then((d) => { document.getElementById("out").textContent = JSON.stringify(d, null, 2); })
+  .catch((e) => { document.getElementById("out").textContent = "Ошибка: " + e.message; });
+</script>
+</body>
+</html>

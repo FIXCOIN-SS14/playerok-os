@@ -1,10 +1,11 @@
 [Unit]
-Description=Periodically check Playerok OS external tunnel
+Description=Check Playerok OS external address every 90 seconds
 
 [Timer]
-OnBootSec=90s
+OnBootSec=2min
 OnUnitActiveSec=90s
-AccuracySec=15s
+AccuracySec=10s
+Persistent=true
 
 [Install]
 WantedBy=timers.target

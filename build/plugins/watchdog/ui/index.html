@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сторож — Playerok OS</title>
+<style>
+:root{--card:rgba(30,41,56,.55);--line:rgba(255,255,255,.09);--text:#f4f7fb;--muted:rgba(190,205,222,.62);--accent:#2aabee;--green:#32d74b;--red:#ff453a;--orange:#ff9f0a;--r:18px}
+*{box-sizing:border-box}
+body{margin:0;padding:2px 2px 18px;background:transparent;color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px;backdrop-filter:blur(22px) saturate(160%);margin-bottom:14px}
+.card-title{color:var(--muted);font-size:11.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-bottom:10px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.badge{font-size:12px;padding:5px 11px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.badge.on{color:var(--green);border-color:rgba(50,215,75,.35)}
+.badge.off{color:var(--orange);border-color:rgba(255,159,10,.35)}
+label{display:block;font-size:12.5px;color:rgba(220,232,244,.85);margin:14px 0 6px}
+input{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--text);padding:11px 12px;border-radius:11px;outline:0;font:inherit}
+input:focus{border-color:rgba(42,171,238,.65);box-shadow:0 0 0 4px rgba(42,171,238,.12)}
+.btn{background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--line);padding:9px 14px;border-radius:11px;cursor:pointer;font:inherit}
+.btn:hover{border-color:var(--accent);background:rgba(42,171,238,.1)}
+.btn.primary{background:linear-gradient(135deg,#2aabee,#1c93d6);border:0;color:#fff;font-weight:600}
+.hint{color:var(--muted);font-size:12px;line-height:1.5;margin-top:6px}
+.chats{display:grid;gap:6px;margin-top:10px}
+.chat{padding:9px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13px}
+.chat:hover{border-color:var(--accent);background:rgba(42,171,238,.08)}
+.error{color:var(--red);font-size:12.5px;margin-top:8px;min-height:16px}
+.toast{position:fixed;left:50%;top:12px;transform:translate(-50%,-140%);background:rgba(40,52,70,.92);border:1px solid var(--line);padding:10px 18px;border-radius:14px;opacity:0;transition:.3s;z-index:100}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <div><div class="card-title">Telegram-сторож</div><b id="state">проверяю…</b></div>
+    <span class="badge" id="badge">—</span>
+  </div>
+  <div class="hint">Сторож следит за ботом Playerok и самой Raspberry Pi. Нужен отдельный Telegram-бот (токен от @BotFather) и ваш chat_id.</div>
+
+  <label for="token">Токен Telegram-бота</label>
+  <input id="token" type="password" placeholder="сохранён — введите новый, чтобы заменить" autocomplete="off">
+
+  <label for="chat">admin_chat_id</label>
+  <input id="chat" placeholder="например 123456789" inputmode="numeric">
+
+  <label for="api">Telegram API URL</label>
+  <input id="api" placeholder="https://api.telegram.org">
+
+  <div class="row" style="margin-top:14px">
+    <button class="btn" id="discover">Найти мой chat_id</button>
+    <button class="btn primary" id="save">Сохранить и запустить</button>
+    <button class="btn" id="restart">Перезапустить</button>
+  </div>
+  <div class="hint">Перед «Найти chat_id» напишите любое сообщение своему боту в Telegram.</div>
+  <div class="chats" id="chats"></div>
+  <div class="error" id="error"></div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+const $=(id)=>document.getElementById(id);
+function toast(t,k){const e=$("toast");e.textContent=t;e.className="toast show"+(k?" "+k:"");clearTimeout(e._t);e._t=setTimeout(()=>e.className="toast",3500)}
+async function api(path,opts){
+  const r=await fetch(path,{credentials:"same-origin",headers:{"Content-Type":"application/json"},...opts});
+  if(r.status===401){location.href="/";throw new Error("auth")}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.detail||"Ошибка");
+  return d;
+}
+async function load(){
+  try{
+    const d=await api("/api/plugin/watchdog/status");
+    const on=d.service==="active";
+    $("state").textContent=on?"работает":(d.configured?"остановлен":"не настроен");
+    $("badge").textContent=on?"активен":(d.configured?"настроен":"нет настроек");
+    $("badge").className="badge "+(on?"on":"off");
+    $("chat").value=d.admin_chat_id||"";
+    $("api").value=d.api_base||"";
+    if(d.token_tail) $("token").placeholder="сохранён (…"+d.token_tail+") — введите новый";
+  }catch(e){$("state").textContent="нет связи";}
+}
+$("save").onclick=async()=>{
+  $("error").textContent="";
+  try{
+    await api("/api/plugin/watchdog/config",{method:"POST",body:JSON.stringify({bot_token:$("token").value.trim(),admin_chat_id:$("chat").value.trim(),api_base:$("api").value.trim()})});
+    $("token").value=""; toast("Сторож запущен","ok"); setTimeout(load,800);
+  }catch(e){$("error").textContent=e.message}
+};
+$("restart").onclick=async()=>{try{const d=await api("/api/plugin/watchdog/restart",{method:"POST",body:"{}"});toast(d.ok?"Перезапущен":"Ошибка",d.ok?"ok":"err");setTimeout(load,800)}catch(e){$("error").textContent=e.message}};
+$("discover").onclick=async()=>{
+  $("error").textContent=""; $("chats").innerHTML="";
+  try{
+    const d=await api("/api/plugin/watchdog/discover",{method:"POST",body:JSON.stringify({bot_token:$("token").value.trim(),api_base:$("api").value.trim()})});
+    if(!(d.chats||[]).length){$("chats").innerHTML='<div class="hint">Сообщений не найдено. Напишите боту и попробуйте снова.</div>';return}
+    d.chats.forEach(c=>{const el=document.createElement("div");el.className="chat";el.textContent=c.id+(c.name?" · "+c.name:"");el.onclick=()=>{$("chat").value=c.id;toast("chat_id выбран")};$("chats").appendChild(el)});
+  }catch(e){$("error").textContent=e.message}
+};
+load();
+</script>
+</body>
+</html>

@@ -1,74 +1,117 @@
-#!/bin/bash
-# playerok-tunnel-guard — следит за внешним адресом панели (Cloudflare quick tunnel).
-# Quick-туннели истекают на стороне Cloudflare: процесс cloudflared при этом остаётся
-# активным, но бесконечно переподключается с ошибкой «Tunnel not found», а старый URL
-# перестаёт открываться. Сторож замечает это, перезапускает службу и записывает новый
-# адрес в /etc/playerok-tunnel.url (панель, /go и Telegram-сторож читают этот файл).
-set -u
+#!/usr/bin/python3
+"""Playerok OS — сторож внешнего адреса Cloudflare quick tunnel.
 
-URL_FILE="${PLAYEROK_TUNNEL_FILE:-/etc/playerok-tunnel.url}"
-LOG="${PLAYEROK_TUNNEL_LOG:-/var/log/playerok-cloudflared.log}"
-SVC="${PLAYEROK_TUNNEL_SERVICE:-playerok-cloudflared}"
-STATE="/run/playerok-tunnel-guard.fails"
-LOCK="/run/playerok-tunnel-guard.lock"
-PANEL="http://127.0.0.1/"
+Раз в 90 секунд (systemd timer):
+  * проверяет, что в системе есть маршрут по умолчанию;
+  * открывает текущий внешний URL;
+  * при ошибке «Tunnel not found», HTTP 5xx или недоступности перезапускает
+    playerok-cloudflared и дожидается нового адреса.
 
-log() { echo "$(date -Is) $*"; }
+Новый URL записывает playerok-cloudflared-run; панель, /go и Telegram-сторож
+читают файл /etc/playerok-tunnel.url.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
 
-exec 9>"$LOCK" 2>/dev/null || exit 0
-flock -n 9 || exit 0
+URL_FILE = Path(os.environ.get("PLAYEROK_TUNNEL_FILE", "/etc/playerok-tunnel.url"))
+SERVICE = os.environ.get("PLAYEROK_TUNNEL_SERVICE", "playerok-cloudflared")
+TIMEOUT = 12
 
-new_url() {
-    grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$LOG" 2>/dev/null | tail -1
-}
 
-restart_tunnel() {
-    log "restarting $SVC: $1"
-    systemctl restart "$SVC" || true
-    local u
-    for _ in $(seq 1 40); do
-        sleep 2
-        u="$(new_url)"
-        if [ -n "$u" ]; then
-            printf '%s\n' "$u" > "$URL_FILE"
-            log "new url: $u"
-            rm -f "$STATE"
-            return 0
-        fi
-    done
-    log "no new url after restart"
-    return 1
-}
+def log(msg: str) -> None:
+    print(f"[tunnel-guard] {msg}", flush=True)
 
-# Локальная панель не отвечает — проблема не в туннеле, не трогаем его.
-if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$PANEL" 2>/dev/null)" != "200" ]; then
-    log "panel is down locally, skip"
-    exit 0
-fi
 
-if ! systemctl is-active --quiet "$SVC"; then
-    restart_tunnel "service inactive"
-    exit 0
-fi
+def current_url() -> str:
+    try:
+        return URL_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
-url="$(tr -d '\r\n' < "$URL_FILE" 2>/dev/null || true)"
-# Туннель жив: Cloudflare отдаёт ответ с внешнего адреса.
-if [ -n "$url" ] && curl -fsS -o /dev/null --max-time 20 "$url/" 2>/dev/null; then
-    rm -f "$STATE"
-    exit 0
-fi
 
-# Внешний адрес не отвечает. Если Cloudflare прямо пишет, что туннель не найден,
-# ждать нечего — перезапускаем сразу. Иначе даём один шанс на сетевой сбой.
-if tail -n 200 "$LOG" 2>/dev/null | grep -q "Tunnel not found"; then
-    restart_tunnel "tunnel not found"
-    exit 0
-fi
+def has_default_route() -> bool:
+    try:
+        with open("/proc/net/route", encoding="ascii") as fh:
+            next(fh)
+            for line in fh:
+                fields = line.split()
+                if len(fields) > 2 and fields[1] == "00000000" and int(fields[2], 16) & 1:
+                    return True
+    except (OSError, ValueError, StopIteration):
+        pass
+    # На некоторых сборках маршрут виден только через ip.
+    if not shutil.which("ip"):
+        return True
+    try:
+        proc = subprocess.run(["ip", "route", "show", "default"],
+                              capture_output=True, text=True, timeout=8)
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except Exception:  # noqa: BLE001
+        return True
 
-fails=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
-echo "$fails" > "$STATE"
-log "tunnel check failed ($fails)"
-if [ "$fails" -ge 2 ]; then
-    restart_tunnel "url unreachable"
-fi
-exit 0
+
+def probe(url: str) -> tuple[bool, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "playerok-tunnel-guard"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            status = resp.getcode()
+            body = resp.read(8192).decode("utf-8", "replace").lower()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            body = exc.read(8192).decode("utf-8", "replace").lower()
+        except Exception:  # noqa: BLE001
+            body = ""
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+
+    if status >= 500:
+        return False, f"HTTP {status}"
+    if "tunnel not found" in body or "error 1033" in body:
+        return False, "Tunnel not found"
+    return True, f"HTTP {status}"
+
+
+def restart_tunnel(old: str) -> bool:
+    log("перезапускаю туннель")
+    try:
+        subprocess.run(["systemctl", "restart", SERVICE], timeout=40, check=False)
+    except Exception as exc:  # noqa: BLE001
+        log(f"systemctl restart {SERVICE}: {exc}")
+        return False
+    for _ in range(20):
+        time.sleep(2)
+        url = current_url()
+        if url and url != old:
+            ok, detail = probe(url)
+            if ok:
+                log(f"новый адрес работает: {url} ({detail})")
+                return True
+            log(f"новый адрес пока не отвечает: {detail}")
+    log("новый адрес не появился за 40 секунд")
+    return False
+
+
+def main() -> int:
+    if not has_default_route():
+        log("интернета нет — проверка отложена")
+        return 0
+    url = current_url()
+    if not url:
+        log("внешний адрес ещё не записан")
+        return 0 if restart_tunnel("") else 1
+    ok, detail = probe(url)
+    if ok:
+        return 0
+    log(f"адрес {url} не работает: {detail}")
+    return 0 if restart_tunnel(url) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
