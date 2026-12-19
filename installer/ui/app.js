@@ -168,6 +168,8 @@ function readSettings() {
     bot_token: $('bot-token').value.trim(),
     bot_proxy: $('bot-proxy').value.trim(),
     bot_api_url: $('bot-api').value.trim(),
+    watchdog_token: $('watchdog-token').value.trim(),
+    watchdog_chat_id: $('watchdog-chat').value.trim(),
   };
 }
 
@@ -182,6 +184,15 @@ function validateSettings() {
   if (!s.wifi_ssid && s.wifi_password) problems.push('Укажите имя Wi-Fi сети или очистите пароль.');
   if (s.bot_token && !/^\d{5,12}:[A-Za-z0-9_-]{20,}$/.test(s.bot_token)) {
     problems.push('Токен Telegram выглядит некорректно (формат 123456789:AA…).');
+  }
+  if (s.watchdog_token && !/^\d{5,12}:[A-Za-z0-9_-]{20,}$/.test(s.watchdog_token)) {
+    problems.push('Токен сторожа выглядит некорректно (формат 123456789:AA…).');
+  }
+  if (s.watchdog_chat_id && !/^-?\d{5,20}$/.test(s.watchdog_chat_id)) {
+    problems.push('chat_id сторожа должен быть числом.');
+  }
+  if (!!s.watchdog_token !== !!s.watchdog_chat_id) {
+    problems.push('Для сторожа укажите и токен, и chat_id — или оставьте оба поля пустыми.');
   }
   if (problems.length) {
     errBox.textContent = problems.join('\n');
@@ -205,6 +216,7 @@ $('to-confirm').addEventListener('click', () => {
     ? 'Pi подключится к этой сети при первом запуске'
     : 'при первом запуске поднимется точка доступа PlayerokOS';
   $('sum-bot').textContent = s.bot_token ? 'токен задан' : 'настроить позже';
+  $('sum-watchdog').textContent = s.watchdog_token ? 'бот и chat_id заданы' : 'настроить позже';
   $('confirm-check').checked = false;
   $('install').disabled = true;
   $('confirm-error').classList.add('hidden');

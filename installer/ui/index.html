@@ -131,6 +131,17 @@
         </div>
       </div>
 
+      <div class="form-card">
+        <div class="card-head">
+          <div>
+            <b>Telegram-сторож</b>
+            <span class="muted">Необязательно. Отдельный бот для тревог и отчётов о Pi. Можно добавить позже.</span>
+          </div>
+        </div>
+        <label class="field"><span>Токен сторожа от @BotFather</span><input id="watchdog-token" placeholder="123456789:AA…" autocomplete="off"></label>
+        <label class="field"><span>Ваш chat_id</span><input id="watchdog-chat" placeholder="например 123456789" inputmode="numeric" autocomplete="off"></label>
+      </div>
+
       <div id="settings-error" class="error-box hidden"></div>
       <div class="nav-row">
         <button class="btn ghost" data-back="drive">Назад</button>
@@ -163,6 +174,11 @@
           <span class="sum-label">Telegram-бот</span>
           <b id="sum-bot">—</b>
           <span class="muted">токен сохранится в профиле</span>
+        </div>
+        <div class="sum-card">
+          <span class="sum-label">Telegram-сторож</span>
+          <b id="sum-watchdog">—</b>
+          <span class="muted">отдельный бот для тревог</span>
         </div>
       </div>
       <div class="warn-box">

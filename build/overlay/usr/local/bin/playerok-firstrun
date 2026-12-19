@@ -123,6 +123,33 @@ def main() -> int:
         tmp.replace(BOT_CONFIG)
         log("токен Telegram записан в конфиг бота")
 
+    wd_token = str(profile.get("watchdog_token") or "").strip()
+    wd_chat = str(profile.get("watchdog_chat_id") or "").strip()
+    if wd_token and wd_chat:
+        try:
+            wd_chat_id = int(wd_chat)
+        except ValueError:
+            wd_chat_id = 0
+        if wd_chat_id:
+            wd_dir = pathlib.Path("/etc/playerok-watchdog")
+            wd_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(wd_dir, 0o700)
+            wd_conf = wd_dir / "config.json"
+            wd_data = {
+                "bot_token": wd_token,
+                "admin_chat_id": wd_chat_id,
+                "api_base": str(profile.get("watchdog_api_url")
+                                or profile.get("bot_api_url")
+                                or "https://api.telegram.org").strip()
+                            or "https://api.telegram.org",
+            }
+            tmp = wd_conf.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(wd_data, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(wd_conf)
+            log("токен Telegram-сторожа записан")
+
     tz = str(profile.get("timezone") or "").strip()
     if tz and pathlib.Path("/usr/share/zoneinfo", tz).exists():
         try:
