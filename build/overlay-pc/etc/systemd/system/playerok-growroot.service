@@ -1,0 +1,15 @@
+[Unit]
+Description=Playerok OS grow root filesystem to the whole disk
+DefaultDependencies=no
+After=local-fs.target
+Before=playerok-firstrun.service playerok-hub.service
+ConditionPathExists=!/var/lib/playerok-growroot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/playerok-growroot
+RemainAfterExit=yes
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

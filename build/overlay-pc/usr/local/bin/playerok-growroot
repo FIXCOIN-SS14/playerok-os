@@ -1,0 +1,36 @@
+#!/bin/bash
+# Playerok OS — расширить корневой раздел на весь носитель (ПК/SSD/USB).
+# Запускается один раз при первом включении службой playerok-growroot.
+# На Raspberry Pi это делает сама Raspberry Pi OS.
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+MARKER=/var/lib/playerok-growroot.done
+[ -e "$MARKER" ] && exit 0
+
+log() { echo "[growroot] $*"; }
+
+ROOT_SRC="$(findmnt -no SOURCE /)"
+[ -n "$ROOT_SRC" ] || { log "не удалось определить корневое устройство"; exit 1; }
+case "$ROOT_SRC" in
+    /dev/*) : ;;
+    *) log "корень не на блочном устройстве ($ROOT_SRC) — пропускаю"; exit 0 ;;
+esac
+
+PARENT="$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1)"
+[ -n "$PARENT" ] || { log "нет родительского диска для $ROOT_SRC"; exit 1; }
+PART="$(cat "/sys/class/block/$(basename "$ROOT_SRC")/partition" 2>/dev/null || true)"
+[ -n "$PART" ] || { log "не определён номер раздела $ROOT_SRC"; exit 1; }
+
+command -v growpart >/dev/null 2>&1 || { log "нет growpart (cloud-guest-utils)"; exit 1; }
+
+log "расширяю /dev/$PARENT раздел $PART"
+if growpart "/dev/$PARENT" "$PART"; then
+    resize2fs "$ROOT_SRC" || log "resize2fs не сработал"
+    log "готово: $(lsblk -no SIZE "$ROOT_SRC" 2>/dev/null | tr -d ' ')"
+else
+    log "раздел уже занимает весь диск или расширить нельзя"
+fi
+mkdir -p "$(dirname "$MARKER")"
+: > "$MARKER"
+exit 0

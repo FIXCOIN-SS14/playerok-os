@@ -1,8 +1,13 @@
 #!/bin/bash
 # ============================================================
-#  Playerok OS — сборка образа для Raspberry Pi 3 / 4 / 5 / Zero 2 W (arm64)
+#  Playerok OS — сборка образов
+#
+#    TARGET=pi  — Raspberry Pi 3 / 4 / 5 / Zero 2 W / CM (arm64)
+#    TARGET=pc  — обычный ПК, мини-ПК, сервер, ВМ (amd64, Debian 13)
+#
 #  Запускать в WSL (Ubuntu) от root:
 #     wsl -u root -e bash /path/to/build.sh
+#     TARGET=pc wsl -u root -e bash /path/to/build.sh
 # ============================================================
 set -Eeuo pipefail
 
@@ -14,22 +19,75 @@ WORK="$BUILD_ROOT/work"
 OUT="${OUT:-$BUILD_ROOT/output}"
 DEST="${DEST:-$PROJECT/output}"
 
-IMG_URL="${IMG_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz}"
-GROW="${GROW:-3G}"
+TARGET="${TARGET:-pi}"
+
+# ── платформенные параметры ─────────────────────────────────
+case "$TARGET" in
+    pi)
+        TARGET_ARCH=arm64
+        PLATFORM_LABEL="Raspberry Pi 3 / 4 / 5 / Zero 2 W"
+        BOOT_MNT=/boot/firmware
+        BASE_FORMAT=xz
+        IMG_URL="${IMG_URL:-https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz}"
+        GROW="${GROW:-3G}"
+        CLOUDFLARED_ASSET=cloudflared-linux-arm64
+        UV_ASSET=uv-aarch64-unknown-linux-gnu.tar.gz
+        BOT_PYTHON_CHECK="aiogram, requests, lxml, curl_cffi"
+        EXTRA_PACKAGES="build-essential libxml2-dev libxslt1-dev libssl-dev libffi-dev zlib1g-dev wireless-regdb iw rfkill dnsmasq-base fake-hwclock"
+        ;;
+    pc)
+        TARGET_ARCH=amd64
+        PLATFORM_LABEL="ПК / мини-ПК / сервер (amd64)"
+        BOOT_MNT=/boot/efi
+        BASE_FORMAT=qcow2
+        IMG_URL="${IMG_URL:-https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2}"
+        GROW="${GROW:-2G}"
+        CLOUDFLARED_ASSET=cloudflared-linux-amd64
+        UV_ASSET=uv-x86_64-unknown-linux-gnu.tar.gz
+        BOT_PYTHON_CHECK="aiogram, requests, lxml, curl_cffi"
+        EXTRA_PACKAGES="network-manager cloud-guest-utils wireless-regdb iw rfkill dnsmasq-base"
+        ;;
+    *)
+        echo "Неизвестный TARGET=$TARGET (нужно pi или pc)" >&2
+        exit 2
+        ;;
+esac
+
+case "$(uname -m)" in
+    aarch64|arm64) HOST_ARCH=arm64 ;;
+    x86_64|amd64)  HOST_ARCH=amd64 ;;
+    *)             HOST_ARCH=other ;;
+esac
+case "$TARGET_ARCH" in
+    arm64)
+        case "$HOST_ARCH" in
+            arm64) USE_QEMU=0 ;;
+            amd64) USE_QEMU=1 ;;
+            *) echo "Для arm64-образа нужен хост arm64 или amd64 (WSL2)" >&2; exit 2 ;;
+        esac
+        ;;
+    amd64)
+        [ "$HOST_ARCH" = amd64 ] || { echo "Для ПК-образа нужен хост x86_64" >&2; exit 2; }
+        USE_QEMU=0
+        ;;
+esac
+
 HOSTNAME_OS="${HOSTNAME_OS:-playerok-os}"
 TZ_NAME="${TZ_NAME:-Europe/Moscow}"
 WIFI_COUNTRY="${WIFI_COUNTRY:-RU}"
 BOT_SRC="${BOT_SRC:-$PROJECT/src/playerok-universal}"
 BOT_BACKUP="${BOT_BACKUP:-}"          # пусто = публичная сборка без личных данных
 OS_VERSION="${OS_VERSION:-$(cat "$PROJECT/VERSION" 2>/dev/null | tr -d '[:space:]')}"
-OS_VERSION="${OS_VERSION:-1.0.1}"
+OS_VERSION="${OS_VERSION:-1.1.0}"
 COMPRESS="${COMPRESS:-1}"
 # Доп. аргументы curl (например, --resolve для CDN при сломанном DNS в WSL).
 CURL_EXTRA_ARGS="${CURL_EXTRA_ARGS:-}"
 
 MNT="$WORK/mnt"
-IMG="$WORK/playerok-os.img"
+IMG="$WORK/playerok-os-${TARGET}.img"
 LOOP=""
+ROOT_PART=""
+BOOT_PART=""
 
 G=$'\033[0;32m'; R=$'\033[0;31m'; Y=$'\033[0;33m'; C=$'\033[0;36m'; B=$'\033[1m'; M=$'\033[0;90m'; N=$'\033[0m'
 log()  { echo -e "${C}${B}▸${N} $*"; }
@@ -94,8 +152,12 @@ trap cleanup EXIT
 # ── 1. инструменты хоста ─────────────────────────────────────
 log "Проверяю инструменты сборки"
 export DEBIAN_FRONTEND=noninteractive
-HOST_TOOLS="curl xz parted mkfs.fat mkfs.ext4 e2fsck rsync file openssl"
-HOST_PACKAGES="curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl"
+HOST_TOOLS="curl xz parted mkfs.fat mkfs.ext4 e2fsck rsync file openssl blkid blockdev"
+HOST_PACKAGES="curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl util-linux"
+if [ "$BASE_FORMAT" = qcow2 ]; then
+    HOST_TOOLS="$HOST_TOOLS qemu-img"
+    HOST_PACKAGES="$HOST_PACKAGES qemu-utils"
+fi
 MISSING_TOOLS=""
 for tool in $HOST_TOOLS; do
     command -v "$tool" >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS $tool"
@@ -109,9 +171,10 @@ else
 fi
 ok "Инструменты готовы"
 
-# ── 2. qemu-user + binfmt ────────────────────────────────────
-log "Настраиваю qemu-user для arm64"
+# ── 2. qemu-user + binfmt (нужен, если хост ≠ образ) ─────────
 QEMU=/usr/bin/qemu-aarch64-static
+if [ "$USE_QEMU" = 1 ]; then
+log "Настраиваю qemu-user для arm64"
 if [ ! -x "$QEMU" ]; then
     download https://github.com/multiarch/qemu-user-static/releases/latest/download/qemu-aarch64-static \
         "$WORK/qemu-static.tmp" \
@@ -139,28 +202,45 @@ then
 fi
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "binfmt для aarch64 не активировался"
 ok "binfmt зарегистрирован (aarch64, fix-binary)"
+else
+    ok "Хост $HOST_ARCH совпадает с образом — qemu не нужен"
+fi
 
 # ── 3. базовый образ ────────────────────────────────────────
-log "Скачиваю базовый образ Raspberry Pi OS Lite (Trixie, arm64)"
-XZ="${BASE_IMG:-$CACHE/base.img.xz}"
-if [ ! -f "$XZ" ]; then
-    download "$IMG_URL" "$XZ" || die "Ошибка скачивания образа"
+log "Скачиваю базовый образ: $PLATFORM_LABEL"
+if [ "$BASE_FORMAT" = xz ]; then
+    BASE_FILE="${BASE_IMG:-$CACHE/base.img.xz}"
+else
+    BASE_FILE="${BASE_IMG:-$CACHE/base.qcow2}"
+fi
+if [ ! -f "$BASE_FILE" ]; then
+    download "$IMG_URL" "$BASE_FILE" || die "Ошибка скачивания образа"
 fi
 if [ -n "${EXPECTED_SHA:-}" ]; then
-    EXPECTED="$EXPECTED_SHA"
-else
+    ACTUAL=$(sha256sum "$BASE_FILE" | awk '{print $1}')
+    [ "$EXPECTED_SHA" = "$ACTUAL" ] || die "sha256 базового образа не совпал"
+    ok "Базовый образ проверен по EXPECTED_SHA"
+elif [ "$BASE_FORMAT" = xz ]; then
     EXPECTED=$(curl $CURL_EXTRA_ARGS -fsSL "$IMG_URL.sha256" | awk '{print $1}')
+    ACTUAL=$(sha256sum "$BASE_FILE" | awk '{print $1}')
+    [ -n "$EXPECTED" ] || die "Не удалось получить sha256 базового образа"
+    [ "$EXPECTED" = "$ACTUAL" ] || die "sha256 базового образа не совпал"
+    ok "Базовый образ проверен ($(du -h "$BASE_FILE" | cut -f1))"
+else
+    ok "Базовый образ скачан ($(du -h "$BASE_FILE" | cut -f1))"
 fi
-ACTUAL=$(sha256sum "$XZ" | awk '{print $1}')
-[ "$EXPECTED" = "$ACTUAL" ] || die "sha256 базового образа не совпал"
-ok "Базовый образ проверен ($(du -h "$XZ" | cut -f1))"
 
 log "Распаковываю"
 if [ "${REUSE_IMG:-0}" = "1" ] && [ -f "$IMG" ]; then
     ok "Использую уже распакованный образ (REUSE_IMG=1)"
 else
     rm -f "$IMG"
-    xz -dc "$XZ" > "$IMG"
+    if [ "$BASE_FORMAT" = xz ]; then
+        xz -dc "$BASE_FILE" > "$IMG"
+    else
+        qemu-img convert -f qcow2 -O raw "$BASE_FILE" "$IMG" \
+            || die "qemu-img convert не сработал"
+    fi
 fi
 
 # ── 4. расширяем корневой раздел ────────────────────────────
@@ -173,26 +253,50 @@ fi
 LOOP=$(losetup -f --show -P "$IMG") || die "losetup не сработал"
 partx -u "$LOOP" 2>/dev/null || true
 sleep 1
-[ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "Не найдены разделы ${LOOP}p1/p2"
+# Раскладка различается: Pi — p1 (boot, FAT) + p2 (root, ext4);
+# Debian cloud — p1 (BIOS boot) + p2 (EFI, FAT) + p3 (root, ext4).
+# Поэтому разделы ищем по типу ФС, а не по номерам.
+detect_parts() {
+    local p fs n size best=0
+    for p in "$LOOP"p*; do
+        [ -b "$p" ] || continue
+        n="${p##*p}"
+        fs="$(blkid -o value -s TYPE "$p" 2>/dev/null || true)"
+        case "$fs" in
+            vfat|fat|msdos)
+                [ -n "$BOOT_PART" ] || BOOT_PART="$n" ;;
+            ext4|xfs|btrfs)
+                size=$(blockdev --getsize64 "$p")
+                if [ "$size" -gt "$best" ]; then best="$size"; ROOT_PART="$n"; fi ;;
+        esac
+    done
+    [ -n "$ROOT_PART" ] || die "Не найден корневой раздел в $LOOP"
+    [ -n "$BOOT_PART" ] || die "Не найден загрузочный раздел в $LOOP"
+}
+detect_parts
+ok "Разделы: root=p$ROOT_PART, boot=p$BOOT_PART"
 if [ "${REUSE_IMG:-0}" != "1" ]; then
-    parted -s "$LOOP" resizepart 2 100% || die "parted resizepart не сработал"
+    parted -s "$LOOP" resizepart "$ROOT_PART" 100% || die "parted resizepart не сработал"
     partx -u "$LOOP" 2>/dev/null || true
     sleep 1
-    e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
-    resize2fs "${LOOP}p2" || die "resize2fs не сработал"
+    e2fsck -f -y "${LOOP}p$ROOT_PART" >/dev/null 2>&1 || true
+    resize2fs "${LOOP}p$ROOT_PART" || die "resize2fs не сработал"
 fi
 
 # ── 5. монтирование ─────────────────────────────────────────
 mkdir -p "$MNT"
-mount "${LOOP}p2" "$MNT" || die "Не удалось смонтировать корень"
-mkdir -p "$MNT/boot/firmware"
-mount "${LOOP}p1" "$MNT/boot/firmware" || die "Не удалось смонтировать boot"
+mount "${LOOP}p$ROOT_PART" "$MNT" || die "Не удалось смонтировать корень"
+mkdir -p "$MNT$BOOT_MNT"
+mount "${LOOP}p$BOOT_PART" "$MNT$BOOT_MNT" || die "Не удалось смонтировать boot"
 ok "Образ смонтирован"
 
-cp -a "$QEMU" "$MNT/usr/bin/qemu-aarch64-static"
+if [ "$USE_QEMU" = 1 ]; then
+    cp -a "$QEMU" "$MNT/usr/bin/qemu-aarch64-static"
+fi
 # Временные записи для сборки: в WSL DNS может не резолвить CDN-хосты.
 # В готовый образ они не попадают (восстанавливаем hosts в cleanup).
 cp -a "$MNT/etc/hosts" "$WORK/hosts.orig" 2>/dev/null || true
+if [ "$TARGET" = pi ]; then
 cat >> "$MNT/etc/hosts" <<'EOF'
 
 # playerok-build-cache
@@ -201,6 +305,7 @@ cat >> "$MNT/etc/hosts" <<'EOF'
 151.101.2.132 security.debian.org
 46.235.231.145 archive.raspberrypi.com
 EOF
+fi
 if [ -n "${BUILD_HOSTS_FILE:-}" ] && [ -f "$BUILD_HOSTS_FILE" ]; then
     cat "$BUILD_HOSTS_FILE" >> "$MNT/etc/hosts"
 fi
@@ -228,9 +333,9 @@ chroot_exec() {
 }
 
 if ! chroot_exec /bin/true; then
-    die "arm64-бинарники не запускаются через qemu (binfmt). Проверьте WSL2."
+    die "Бинарники образа не запускаются в chroot (qemu/binfmt). Проверьте WSL2."
 fi
-ok "qemu работает: arm64 окружение готово"
+ok "chroot работает: окружение образа готово"
 
 # ── 6. пакеты ───────────────────────────────────────────────
 if [ "${SKIP_PACKAGES:-0}" = "1" ] && [ -x "$MNT/usr/local/bin/uv" ]; then
@@ -244,26 +349,24 @@ chroot_exec apt-get -y -qq \
     -o Dpkg::Options::=--force-confold \
     install --no-install-recommends \
     python3 ca-certificates curl unzip wget jq git nano htop sudo openssh-server \
-    python3-cryptography \
-    avahi-daemon libnss-mdns wireless-regdb iw rfkill dnsmasq-base \
-    build-essential libxml2-dev libxslt1-dev libssl-dev libffi-dev zlib1g-dev \
-    systemd-timesyncd fake-hwclock \
+    python3-cryptography avahi-daemon libnss-mdns systemd-timesyncd \
+    $EXTRA_PACKAGES \
     || die "apt-get install завершился ошибкой"
 chroot_exec systemctl disable dnsmasq >/dev/null 2>&1 || true
 ok "Пакеты установлены"
 fi
 
 # ── 7.5 cloudflared (внешний адрес панели) ─────────────────
-log "Ставлю cloudflared (arm64)"
-CLOUDFLARED_URL="${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64}"
-download "$CLOUDFLARED_URL" "$WORK/cloudflared-linux-arm64" \
+log "Ставлю cloudflared ($TARGET_ARCH)"
+CLOUDFLARED_URL="${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/$CLOUDFLARED_ASSET}"
+download "$CLOUDFLARED_URL" "$WORK/cloudflared" \
     || die "Не удалось скачать cloudflared"
-FILE_DESC=$(file -b "$WORK/cloudflared-linux-arm64" 2>/dev/null || true)
-case "$FILE_DESC" in
-    *aarch64*|*ARM\ aarch64*) : ;;
+FILE_DESC=$(file -b "$WORK/cloudflared" 2>/dev/null || true)
+case "$TARGET_ARCH:$FILE_DESC" in
+    arm64:*aarch64*|arm64:*ARM\ aarch64*|amd64:*x86-64*|amd64:*x86_64*) : ;;
     *) die "cloudflared: неожиданный формат ($FILE_DESC)" ;;
 esac
-install -m 0755 "$WORK/cloudflared-linux-arm64" "$MNT/usr/local/bin/cloudflared"
+install -m 0755 "$WORK/cloudflared" "$MNT/usr/local/bin/cloudflared"
 ok "cloudflared установлен"
 
 # ── 7. пароль ───────────────────────────────────────────────
@@ -288,12 +391,12 @@ if [ -n "${BOT_BACKUP:-}" ]; then
 fi
 ok "Публичная сборка: личные настройки бота не вшиваются (бот потребует токен)"
 
-log "Ставлю uv (arm64)"
+log "Ставлю uv ($TARGET_ARCH)"
 if [ -n "${UV_TARBALL:-}" ] && [ -f "$UV_TARBALL" ]; then
     cp -f "$UV_TARBALL" "$WORK/uv.tar.gz"
     ok "uv взят из $UV_TARBALL"
 else
-    download https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-gnu.tar.gz \
+    download "https://github.com/astral-sh/uv/releases/latest/download/$UV_ASSET" \
         "$WORK/uv.tar.gz" \
         || die "Не удалось скачать uv"
 fi
@@ -306,7 +409,7 @@ UVX=$(find "$WORK/uv-extract" -maxdepth 2 -type f -name uvx | head -1)
 [ -n "$UVX" ] && install -m 0755 "$UVX" "$MNT/usr/local/bin/uvx" || true
 
 UVENV="UV_PYTHON_INSTALL_DIR=/opt/python UV_CACHE_DIR=/root/.cache/uv"
-log "Ставлю Python 3.12 в образ (через qemu, это долго)"
+log "Ставлю Python 3.12 в образ (это долго)"
 chroot_exec env $UVENV uv python install 3.12 || die "uv python install не сработал"
 if [ "${BOT_VENV_RESET:-0}" = "1" ]; then
     chroot_exec rm -rf /root/playerokuniversal/venv /root/.cache/uv
@@ -402,9 +505,15 @@ log "Устанавливаю скрипты и systemd-сервисы"
 cp -a "$HERE/overlay/." "$MNT/"
 for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun \
          playerok-device-id playerok-plugin playerok-cloudflared-run \
-         playerok-tunnel-guard playerok-platform pluniversal; do
+         playerok-tunnel-guard playerok-platform pluniversal playerok-growroot; do
     [ -e "$MNT/usr/local/bin/$f" ] && chmod +x "$MNT/usr/local/bin/$f"
 done
+# ПК-специфичные файлы: расширение корня на весь носитель.
+if [ "$TARGET" = pc ] && [ -d "$HERE/overlay-pc" ]; then
+    cp -a "$HERE/overlay-pc/." "$MNT/"
+    chmod +x "$MNT/usr/local/bin/playerok-growroot" 2>/dev/null || true
+    chmod 644 "$MNT/etc/systemd/system/playerok-growroot.service" 2>/dev/null || true
+fi
 chmod +x "$MNT/root/playerokuniversal/run.sh"
 
 # Права: файлы из Windows (drvfs) приходят с режимом 0777.
@@ -434,6 +543,19 @@ fi
 
 ln -sf "/usr/share/zoneinfo/$TZ_NAME" "$MNT/etc/localtime"
 echo "$TZ_NAME" > "$MNT/etc/timezone"
+
+if [ "$TARGET" = pc ]; then
+    # Как на Pi: сетью управляет NetworkManager, systemd-networkd и
+    # cloud-init-конфиги выключены, иначе адрес не выдаётся.
+    log "Настраиваю сеть для ПК (NetworkManager)"
+    chroot_exec systemctl disable systemd-networkd.socket systemd-networkd.service \
+        >/dev/null 2>&1 || true
+    chroot_exec systemctl mask systemd-networkd.socket systemd-networkd.service \
+        >/dev/null 2>&1 || true
+    chroot_exec systemctl enable NetworkManager.service NetworkManager-dispatcher.service \
+        >/dev/null 2>&1 || warn "NetworkManager не включился"
+    rm -f "$MNT"/etc/network/interfaces.d/*cloud-init* 2>/dev/null || true
+fi
 
 if [ -n "$WIFI_COUNTRY" ] && [ "$WIFI_COUNTRY" != "-" ]; then
     echo "options cfg80211 ieee80211_regdom=$WIFI_COUNTRY" > "$MNT/etc/modprobe.d/playerok-regdom.conf"
@@ -491,13 +613,16 @@ cat > "$MNT/etc/ssh/sshd_config.d/10-playerok.conf" <<'EOF'
 PasswordAuthentication yes
 PermitRootLogin no
 EOF
-touch "$MNT/boot/firmware/ssh"
+touch "$MNT$BOOT_MNT/ssh" 2>/dev/null || true
 rm -f "$MNT"/etc/ssh/ssh_host_*
 chroot_exec systemctl enable ssh >/dev/null 2>&1 || warn "ssh enable не сработал"
 
 # Плагинные службы (cloudflared, router, watchdog) в автозапуск не включаются:
 # их запускает плагин при включении.
 SERVICES="playerok-firstrun.service playerok-hub.service playerok-firstnet.service playerokuniversal.service avahi-daemon.service systemd-timesyncd.service"
+if [ "$TARGET" = pc ]; then
+    SERVICES="$SERVICES NetworkManager.service playerok-growroot.service"
+fi
 chroot_exec systemctl enable $SERVICES \
     >/dev/null 2>&1 || die "Не удалось включить сервисы"
 # Стандартный мастер первого запуска не нужен: пользователь pi уже создан.
@@ -524,7 +649,7 @@ if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
 fi
 cat > "$MNT/etc/motd" <<EOF
 
-  Playerok OS  ·  Raspberry Pi 3 / 4 / 5 / Zero 2 W
+  Playerok OS  ·  $PLATFORM_LABEL
   ────────────────────────────────────────────
   Веб-панель:  http://playerok-os.local  (или IP)
   Номер устройства: playerok-device-id
@@ -540,7 +665,7 @@ EOF
 # файл с паролем на загрузочном разделе (только для сборки с заданным паролем;
 # в публичной сборке его создаёт playerok-firstrun при первом запуске)
 if [ -n "$PASSWORD" ]; then
-cat > "$MNT/boot/firmware/PLAYEROK-PASSWORD.txt" <<EOF
+cat > "$MNT$BOOT_MNT/PLAYEROK-PASSWORD.txt" <<EOF
 Playerok OS — данные доступа
 ====================================
 
@@ -602,6 +727,12 @@ chroot_exec /opt/playerok-hub/venv/bin/python -c "import sys; sys.path.insert(0,
 chroot_exec systemctl is-enabled playerok-hub.service >/dev/null || die "playerok-hub не включён"
 chroot_exec systemctl is-enabled playerokuniversal.service >/dev/null || die "playerokuniversal не включён"
 chroot_exec systemctl is-enabled playerok-firstrun.service >/dev/null || die "playerok-firstrun не включён"
+if [ "$TARGET" = pc ]; then
+    chroot_exec systemctl is-enabled playerok-growroot.service >/dev/null \
+        || die "playerok-growroot не включён"
+    chroot_exec systemctl is-enabled NetworkManager.service >/dev/null \
+        || die "NetworkManager не включён"
+fi
 # cloudflared/tunnel-guard запускаются плагином tunnel, не автозапуском образа.
 if [ -f "$MNT/root/playerokuniversal/bot_settings/config.json" ]; then
     if chroot_exec /root/playerokuniversal/venv/bin/python - <<'PYTOKEN'
@@ -644,9 +775,11 @@ rm -f "$WORK/qemu-static.tmp"
 chmod 755 "$MNT/root/playerokuniversal/run.sh" "$MNT/usr/local/bin/"*
 
 rm -f "$MNT/etc/resolv.conf"
-if [ -n "$RESOLV_TARGET" ]; then
+if [ "$TARGET" = pi ] && [ -n "$RESOLV_TARGET" ]; then
     ln -sf "$RESOLV_TARGET" "$MNT/etc/resolv.conf"
 else
+    # На ПК Debian-образ держит resolv.conf в systemd-resolved; пишем обычный файл,
+    # дальше им управляет NetworkManager.
     printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$MNT/etc/resolv.conf"
 fi
 
@@ -664,13 +797,13 @@ if [ -f "$WORK/hosts.orig" ]; then
     cp -f "$WORK/hosts.orig" "$MNT/etc/hosts"
 fi
 sync
-umount "$MNT/boot/firmware" 2>/dev/null || umount -l "$MNT/boot/firmware" 2>/dev/null || true
+umount "$MNT$BOOT_MNT" 2>/dev/null || umount -l "$MNT$BOOT_MNT" 2>/dev/null || true
 umount -R "$MNT/dev" 2>/dev/null || true
 umount "$MNT/proc" 2>/dev/null || true
 umount -R "$MNT/sys" 2>/dev/null || umount -l -R "$MNT/sys" 2>/dev/null || true
 umount -R "$MNT" 2>/dev/null || umount -l -R "$MNT" 2>/dev/null || true
 mountpoint -q "$MNT" && die "Не удалось размонтировать образ"
-e2fsck -f -y "${LOOP}p2" >/dev/null 2>&1 || true
+e2fsck -f -y "${LOOP}p$ROOT_PART" >/dev/null 2>&1 || true
 losetup -d "$LOOP"
 LOOP=""
 
@@ -679,11 +812,11 @@ SHA_IMG=$(sha256sum "$IMG" | awk '{print $1}')
 if [ "$COMPRESS" = "1" ]; then
     log "Сжимаю образ (xz, это долго)"
     xz -T2 -6 -k -f "$IMG"
-    FINAL="$OUT/playerok-os-pi-arm64-v${OS_VERSION}.img.xz"
+    FINAL="$OUT/playerok-os-${TARGET}-${TARGET_ARCH}-v${OS_VERSION}.img.xz"
     mv -f "$IMG.xz" "$FINAL"
     SHA=$(sha256sum "$FINAL" | awk '{print $1}')
 else
-    FINAL="$OUT/playerok-os-pi-arm64-v${OS_VERSION}.img"
+    FINAL="$OUT/playerok-os-${TARGET}-${TARGET_ARCH}-v${OS_VERSION}.img"
     mv -f "$IMG" "$FINAL"
     SHA="$SHA_IMG"
 fi
@@ -691,14 +824,14 @@ SIZE=$(du -h "$FINAL" | cut -f1)
 rm -f "$IMG"
 
 cat > "$OUT/BUILD-INFO.txt" <<EOF
-Playerok OS для Raspberry Pi 3/4/5/Zero 2 W (arm64)
+Playerok OS для $PLATFORM_LABEL ($TARGET_ARCH)
 Версия: $OS_VERSION
 Собрано: $(date -Is)
 Базовый образ: $(basename "$IMG_URL")
 Файл: $(basename "$FINAL")  ($SIZE)
 sha256: $SHA
 Пользователь SSH: pi
-Пароль: задаётся при первом запуске (PLAYEROK-PASSWORD.txt на SD)
+Пароль: задаётся при первом запуске (PLAYEROK-PASSWORD.txt на загрузочном разделе)
 Веб-панель: http://playerok-os.local
 EOF
 if [ -n "$PASSWORD" ]; then
@@ -720,7 +853,11 @@ echo -e "  sha256: $SHA"
 if [ -n "$PASSWORD" ]; then
     echo -e "  Пароль панели/SSH: ${B}$PASSWORD${N}  (также в PLAYEROK-PASSWORD.txt)"
 else
-    echo -e "  Пароль: задаётся при первом запуске и пишется в PLAYEROK-PASSWORD.txt на SD"
+    echo -e "  Пароль: задаётся при первом запуске и пишется в PLAYEROK-PASSWORD.txt"
 fi
-echo -e "  Запись на SD: Raspberry Pi Imager → Use custom → выбрать $(basename "$FINAL")"
+if [ "$TARGET" = pi ]; then
+    echo -e "  Запись на SD: Raspberry Pi Imager → Use custom → выбрать $(basename "$FINAL")"
+else
+    echo -e "  Запись на USB/SSD: dd, balenaEtcher или Rufus → $(basename "$FINAL")"
+fi
 echo ""

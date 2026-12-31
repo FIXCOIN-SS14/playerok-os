@@ -1,0 +1,151 @@
+name: build-images
+
+# Собирает два образа и (по желанию) публикует их в GitHub Releases:
+#   pi — Raspberry Pi 3/4/5/Zero 2 W/CM (arm64, сборка на родном arm64-раннере)
+#   pc — обычный ПК/сервер/ВМ (amd64, Debian 13, сборка на x86_64-раннере)
+#
+# Запуск: Actions → build-images → Run workflow (version + release).
+# Или тег: git tag v1.1.0 && git push origin v1.1.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия (без v), например 1.1.0"
+        required: true
+        default: "1.1.0"
+      release:
+        description: "Опубликовать релиз v<версия> с образами"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build-${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: pi
+            runner: ubuntu-24.04-arm
+          - target: pc
+            runner: ubuntu-latest
+    steps:
+      - name: Версия
+        id: ver
+        run: |
+          v="${{ inputs.version || github.ref_name }}"
+          v="${v#v}"
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - name: Освободить место на диске
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost /usr/share/swift \
+                      /opt/hostedtoolcache/CodeQL /opt/az 2>/dev/null || true
+          df -h /
+
+      - name: Зависимости сборки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            xz-utils parted dosfstools e2fsprogs rsync file openssl \
+            qemu-utils util-linux curl ca-certificates
+
+      - name: Сборка образа (${{ matrix.target }})
+        env:
+          TARGET: ${{ matrix.target }}
+          OS_VERSION: ${{ steps.ver.outputs.value }}
+          COMPRESS: "1"
+        run: |
+          BUILD_ROOT="$RUNNER_TEMP/playerok-build"
+          mkdir -p "$BUILD_ROOT"
+          sudo -E env "PATH=$PATH" BUILD_ROOT="$BUILD_ROOT" \
+            TARGET="$TARGET" OS_VERSION="$OS_VERSION" COMPRESS="$COMPRESS" \
+            bash build/build.sh
+          ls -lh output/
+          sudo chown -R "$(id -u):$(id -g)" output
+          cp -f output/BUILD-INFO.txt "output/BUILD-INFO-$TARGET.txt"
+
+      - name: Контрольные суммы
+        run: |
+          cd output
+          sha256sum ./*.img.xz > "SHA256SUMS-${{ matrix.target }}"
+          cat "SHA256SUMS-${{ matrix.target }}"
+          cat "BUILD-INFO-${{ matrix.target }}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.target }}
+          path: |
+            output/*.img.xz
+            output/SHA256SUMS-${{ matrix.target }}
+            output/BUILD-INFO-${{ matrix.target }}.txt
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: release
+    needs: build
+    if: inputs.release || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Версия
+        id: ver
+        run: |
+          v="${{ inputs.version || github.ref_name }}"
+          v="${v#v}"
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Собрать файлы релиза
+        run: |
+          mkdir -p release
+          for d in artifacts/image-*; do
+            target="${d##*-}"
+            cp -f "$d"/*.img.xz release/ 2>/dev/null || true
+            cp -f "$d/BUILD-INFO-$target.txt" release/ 2>/dev/null || true
+          done
+          cd release
+          sha256sum ./*.img.xz > SHA256SUMS
+          ls -lh
+
+      - name: Публикация релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.value }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" release/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Playerok OS v$VERSION" \
+              --notes "Playerok OS v$VERSION
+
+          Образы:
+          - \`playerok-os-pi-arm64-v$VERSION.img.xz\` — Raspberry Pi 3/4/5/400/500/Zero 2 W/CM3/4/5
+          - \`playerok-os-pc-amd64-v$VERSION.img.xz\` — обычный ПК, мини-ПК, сервер, ВМ (UEFI/BIOS)
+
+          Запись: Raspberry Pi Imager (Use custom), balenaEtcher, Rufus или dd.
+          Пароль задаётся при первом запуске и пишется в PLAYEROK-PASSWORD.txt
+          на загрузочном разделе.
+
+          Без образа: \`sudo bash install.sh\` на уже установленном Debian/Ubuntu."
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets \
+            --jq '{url, assets: [.assets[].name]}'
