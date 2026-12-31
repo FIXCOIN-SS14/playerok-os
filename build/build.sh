@@ -152,8 +152,8 @@ trap cleanup EXIT
 # ── 1. инструменты хоста ─────────────────────────────────────
 log "Проверяю инструменты сборки"
 export DEBIAN_FRONTEND=noninteractive
-HOST_TOOLS="curl xz parted mkfs.fat mkfs.ext4 e2fsck rsync file openssl blkid blockdev"
-HOST_PACKAGES="curl ca-certificates xz-utils parted dosfstools e2fsprogs rsync file openssl util-linux"
+HOST_TOOLS="curl xz parted growpart mkfs.fat mkfs.ext4 e2fsck rsync file openssl blkid blockdev"
+HOST_PACKAGES="curl ca-certificates xz-utils parted cloud-guest-utils dosfstools e2fsprogs rsync file openssl util-linux"
 if [ "$BASE_FORMAT" = qcow2 ]; then
     HOST_TOOLS="$HOST_TOOLS qemu-img"
     HOST_PACKAGES="$HOST_PACKAGES qemu-utils"
@@ -276,7 +276,13 @@ detect_parts() {
 detect_parts
 ok "Разделы: root=p$ROOT_PART, boot=p$BOOT_PART"
 if [ "${REUSE_IMG:-0}" != "1" ]; then
-    parted -s "$LOOP" resizepart "$ROOT_PART" 100% || die "parted resizepart не сработал"
+    # growpart сам переносит резервную таблицу GPT на новый конец диска
+    # (parted на Debian-образе этого не делает и падает).
+    if command -v growpart >/dev/null 2>&1; then
+        growpart "$LOOP" "$ROOT_PART" || die "growpart не сработал"
+    else
+        parted -s "$LOOP" resizepart "$ROOT_PART" 100% || die "parted resizepart не сработал"
+    fi
     partx -u "$LOOP" 2>/dev/null || true
     sleep 1
     e2fsck -f -y "${LOOP}p$ROOT_PART" >/dev/null 2>&1 || true
