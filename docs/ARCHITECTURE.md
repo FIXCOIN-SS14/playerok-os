@@ -50,12 +50,22 @@
 
 ## Разделы носителя
 
-| Раздел | ФС | Назначение |
-|---|---|---|
-| boot | FAT32 | загрузчик, ядро, профиль первичной настройки |
-| root | ext4 | система, бот, панель, данные |
+| Образ | Разделы |
+|---|---|
+| Raspberry Pi | `p1` FAT32 (boot, `/boot/firmware`) + `p2` ext4 (root) |
+| ПК (Debian) | `p1` BIOS boot + `p2` EFI (FAT, `/boot/efi`) + `p3` ext4 (root) |
 
-Образ расширяет корневой раздел при первом включении (`GROW`, по умолчанию 3 ГБ).
+`build.sh` не полагается на номера: boot — раздел с FAT, root — самый большой
+ext4. Образ расширяет корневой раздел при сборке (`GROW`, по умолчанию 3 ГБ для
+Pi и 2 ГБ для ПК).
+
+На ПК корень при первом запуске дополнительно расширяется на весь носитель:
+служба `playerok-growroot` вызывает `growpart` + `resize2fs` один раз
+(маркер `/var/lib/playerok-growroot.done`).
+
+Сетью на ПК управляет NetworkManager (как на Pi); `systemd-networkd` и
+cloud-init в образе замаскированы, иначе адрес по DHCP не выдаётся.
+
 
 ## Первый запуск
 
@@ -130,19 +140,27 @@
 
 ## Сборка образа
 
-`build/build.sh` (WSL2 + Ubuntu, root):
+`build/build.sh` (root; WSL2 + Ubuntu, обычный Linux или GitHub Actions):
 
-1. проверка инструментов и qemu-user для arm64;
-2. скачивание/кэширование базового Raspberry Pi OS Lite;
-3. распаковка, расширение раздела, монтирование;
-4. установка пакетов через chroot/qemu;
-5. копирование бота, панели (`platform_info.py` в том числе) и окружений Python;
-6. overlay: скрипты, systemd-сервисы, sysctl;
-7. первичная настройка и системная конфигурация;
-8. проверка образа, чистка, сжатие xz.
+1. выбор платформы: `TARGET=pi` (Raspberry Pi OS Lite arm64) или `TARGET=pc`
+   (Debian 13 genericcloud amd64);
+2. проверка инструментов; qemu-user — только если хост не совпадает с образом;
+3. скачивание/кэширование базового образа, проверка sha256 (Pi);
+4. распаковка (xz или qcow2 → raw), расширение раздела, монтирование;
+5. установка пакетов через chroot (на ПК — NetworkManager вместо networkd);
+6. копирование бота, панели (`platform_info.py` в том числе) и окружений Python;
+7. overlay: скрипты, systemd-сервисы, sysctl; для ПК — `overlay-pc/`
+   (`playerok-growroot`);
+8. первичная настройка и системная конфигурация;
+9. проверка образа, чистка, сжатие xz.
 
-Результат: `output/playerok-os-pi-arm64-v<версия>.img.xz` и `BUILD-INFO.txt`.
-Образ один для всех 64-битных Raspberry Pi.
+Результат: `output/playerok-os-<target>-<arch>-v<версия>.img.xz` и
+`BUILD-INFO.txt`. Один образ `pi` подходит для всех 64-битных Raspberry Pi.
+
+В GitHub Actions (`.github/workflows/build-images.yml`) `pi` собирается на
+родном `ubuntu-24.04-arm`, `pc` — на `ubuntu-latest`; релиз `v<версия>`
+получает оба образа, `SHA256SUMS` и `BUILD-INFO-*.txt`.
+
 
 ## Установка на существующую систему
 

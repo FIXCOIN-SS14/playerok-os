@@ -1,41 +1,63 @@
 # Сборка образа
 
-Образ собирается для Raspberry Pi (все 64-битные модели: 3, 3B+, 4, 5, 400,
-500, Zero 2 W, CM 3/4/5). Для ПК, серверов и виртуальных машин образ не нужен —
-там система ставится скриптом `install.sh` на уже установленный Linux
-(см. `docs/INSTALL.md`, способ 3).
+Один и тот же `build/build.sh` собирает два образа:
+
+| `TARGET` | Образ | Платформы | База |
+|---|---|---|---|
+| `pi` (по умолчанию) | `playerok-os-pi-arm64-v<версия>.img.xz` | Raspberry Pi 3, 3B+, 4, 5, 400, 500, Zero 2 W, CM 3/4/5 | Raspberry Pi OS Lite Trixie arm64 |
+| `pc` | `playerok-os-pc-amd64-v<версия>.img.xz` | обычный ПК, мини-ПК, сервер, ВМ (UEFI и BIOS) | Debian 13 genericcloud amd64 |
+
+Скрипт сам выбирает архитектуру, разделы (по типу ФС: FAT = boot, ext4 = root),
+способ распаковки (xz или qcow2 → raw) и не запускает qemu, если хост совпадает
+с образом. Для ПК дополнительно ставится NetworkManager вместо systemd-networkd
+и служба `playerok-growroot` (расширение корня на весь носитель).
 
 ## Требования
 
-- Windows 10/11 + WSL2 + Ubuntu.
+- Linux с root (WSL2 + Ubuntu, обычный Debian/Ubuntu или arm64-хост для Pi).
 - ~10 ГБ свободного места, интернет.
-- Запуск от root в WSL.
+- Для `pc` — хост x86_64; для `pi` — хост arm64 (нативно) или amd64 (через qemu).
 
 ## Команда
 
 ```bash
 wsl -u root -e bash "/mnt/c/path/to/playerok-os/build/build.sh"
+TARGET=pc wsl -u root -e bash "/mnt/c/path/to/playerok-os/build/build.sh"
 ```
 
-Сборка занимает примерно 30–60 минут. Результат:
+Сборка занимает примерно 20–60 минут. Результат:
 
 ```
 output/playerok-os-pi-arm64-v<версия>.img.xz
+output/playerok-os-pc-amd64-v<версия>.img.xz
 output/BUILD-INFO.txt
 ```
 
-Имя файла больше не содержит `pi3`: один образ подходит для Pi 3/4/5 и Zero 2 W.
-Образы старых версий (`playerok-os-pi3-arm64-…`) остаются в своих релизах.
+## Сборка в GitHub Actions
+
+`.github/workflows/build-images.yml` собирает оба образа и публикует релиз:
+
+- `pi` — на `ubuntu-24.04-arm` (родная arm64, без эмуляции);
+- `pc` — на `ubuntu-latest` (x86_64);
+- релиз `v<версия>` получает оба `.img.xz`, `SHA256SUMS` и `BUILD-INFO-*.txt`.
+
+Запуск: вкладка **Actions → build-images → Run workflow** (версия, публиковать
+релиз) или пуш тега:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
 
 ## Параметры
 
 | Переменная | По умолчанию | Описание |
 |---|---|---|
+| `TARGET` | `pi` | `pi` или `pc` |
 | `OS_VERSION` | из `VERSION` | версия образа и имя файла |
 | `PLAYEROK_PASSWORD` | — | пароль панели/SSH (иначе создаётся при первом запуске) |
 | `BOT_BACKUP` | — | приватная сборка: каталог с `bot_settings/` и `bot_data/` |
-| `IMG_URL` | Raspberry Pi OS Lite Trixie | базовый образ |
-| `GROW` | `3G` | расширение root-раздела |
+| `IMG_URL` | образ базы для `TARGET` | заменить базовый образ |
+| `GROW` | `3G` (pi) / `2G` (pc) | расширение root-раздела |
 | `WIFI_COUNTRY` | `RU` | регион Wi-Fi |
 | `TZ_NAME` | `Europe/Moscow` | часовой пояс |
 | `COMPRESS` | `1` | сжатие xz |

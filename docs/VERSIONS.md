@@ -5,8 +5,9 @@
 Каждый тег `vX.Y` — это:
 
 - исходники ОС на момент версии (панель, overlay, `build.sh`, `install.sh`, `VERSION`);
-- образ `playerok-os-pi-arm64-vX.Y.img.xz` (для всех 64-битных Raspberry Pi);
-- установщик `PlayerokOS-Setup-vX.Y.exe`;
+- образ `playerok-os-pi-arm64-vX.Y.img.xz` (все 64-битные Raspberry Pi);
+- образ `playerok-os-pc-amd64-vX.Y.img.xz` (ПК, сервер, ВМ);
+- установщик `PlayerokOS-Setup-vX.Y.exe` (пишет Pi-образ);
 - запись в [CHANGELOG.md](../CHANGELOG.md).
 
 | Версия | Тег | Основное |

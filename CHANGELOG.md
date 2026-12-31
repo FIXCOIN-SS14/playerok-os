@@ -37,12 +37,23 @@ Debian, Ubuntu, Raspberry Pi OS или Armbian.
 ### Сборка и установщик
 
 - Образ: `playerok-os-pi-arm64-v<версия>.img.xz` — один для всех 64-битных Pi.
+- **Образ для ПК**: `playerok-os-pc-amd64-v<версия>.img.xz` на базе Debian 13
+  (UEFI и BIOS): NetworkManager вместо systemd-networkd, служба
+  `playerok-growroot` расширяет корень на весь носитель.
+- `build/build.sh`: параметр `TARGET=pi|pc`, разделы определяются по типу ФС
+  (Pi: boot+root, Debian: BIOS boot + EFI + root), qcow2 → raw, cloudflared и
+  uv выбираются по архитектуре, qemu используется только при несовпадении
+  архитектур хоста и образа.
+- **GitHub Actions** (`.github/workflows/build-images.yml`): сборка `pi` на
+  родном `ubuntu-24.04-arm`, `pc` на `ubuntu-latest`, публикация релиза с
+  обоими образами, `SHA256SUMS` и `BUILD-INFO-*.txt`.
 - В образ добавлены `platform_info.py` и `playerok-platform`, сборка проверяет
   их наличие и компиляцию.
 - Windows-установщик и его тексты больше не утверждают «только Pi 3»
-  (Raspberry Pi 3/4/5; для ПК — `install.sh`).
+  (Raspberry Pi 3/4/5; для ПК — образ `pc` или `install.sh`).
 - Тесты переносимости: `tools/test_platform.py` (Pi 3, Pi 5, ПК Dell, ВМ KVM,
-  стабильность ID и определение `tampered`).
+  стабильность ID и определение `tampered`), `tools/test_hub_api.py` (API панели
+  на фальшивом ПК).
 
 ## v1.0.1 — консолидированная сборка на базе 1.0
 

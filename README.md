@@ -84,9 +84,21 @@ Write. Не задавайте пользователя и hostname в Imager.
 Образ подходит для **Raspberry Pi 3, 3B+, 4, 5, 400, 500, Zero 2 W** и
 Compute Module 3/4/5 (64-битные модели).
 
+### Вариант 2б. Образ для обычного ПК (amd64)
+
+Скачайте `playerok-os-pc-amd64-v1.1.0.img.xz` из Releases и запишите на
+USB-флешку, SSD или диск: **Raspberry Pi Imager** (Use custom), **balenaEtcher**,
+**Rufus** (dd-режим) или `dd`. Загружается в UEFI и BIOS (Legacy).
+Система ставится целиком, диск занимается полностью (корень расширяется при
+первом запуске).
+
+После загрузки панель — `http://playerok-os.local` (если установлен avahi)
+или `http://<IP>`; пароль — в `PLAYEROK-PASSWORD.txt` на загрузочном разделе.
+
 ### Вариант 3. Обычный ПК, сервер или уже работающий Linux
 
-На машине с Debian, Ubuntu, Raspberry Pi OS или Armbian:
+Если систему переустанавливать не нужно, поставьте Playerok OS поверх
+существующего Debian/Ubuntu/Raspberry Pi OS/Armbian:
 
 ```bash
 git clone https://github.com/FIXCOIN-SS14/playerok-os.git
