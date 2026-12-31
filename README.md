@@ -17,6 +17,10 @@ Telegram-бот [Playerok Universal](https://github.com/alleexxeeyy/playerok-uni
 Отличия платформ скрыты в одном модуле `platform_info`: панель, сторож и
 плагины сами находят сетевые адаптеры, датчик температуры и вид устройства.
 
+- Сайт: https://fixcoin-ss14.github.io/playerok-os/
+- Промо-ролик (30 с): https://fixcoin-ss14.github.io/playerok-os/#video
+- Скачать образы: https://github.com/FIXCOIN-SS14/playerok-os/releases
+
 > Актуальная версия — **v1.1.0**. Предыдущие релизы удалены.
 
 ---
