@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1613">
+<title>Playerok OS</title>
+<meta name="description" content="Готовая система для продаж на Playerok: веб-панель, Telegram-бот и плагины. Один образ для Raspberry Pi и обычного ПК.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Unbounded:wght@500;600&display=swap">
+<style>
+/* ── токены: шелкография платы ───────────────────────────────
+   бумага с зеленоватым оттенком, тёмно-зелёные чернила,
+   медный акцент только для линий, ссылок и одного элемента. */
+:root {
+  --paper: #e8ece5;
+  --paper-2: #f4f7f1;
+  --ink: #101a15;
+  --ink-2: #45564d;
+  --line: #c3cec2;
+  --copper: #a4571f;
+  --board: #1d5a44;
+  --board-soft: #dbe7de;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --display: "Unbounded", "Golos Text", system-ui, sans-serif;
+  --body: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --gutter: max(18px, env(safe-area-inset-left, 0px));
+  --gutter-r: max(18px, env(safe-area-inset-right, 0px));
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0d1613;
+    --paper-2: #121d18;
+    --ink: #e7efe9;
+    --ink-2: #9fb3a7;
+    --line: #24352d;
+    --copper: #d08a4e;
+    --board: #6fd7ac;
+    --board-soft: #16251e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0d1613;
+  --paper-2: #121d18;
+  --ink: #e7efe9;
+  --ink-2: #9fb3a7;
+  --line: #24352d;
+  --copper: #d08a4e;
+  --board: #6fd7ac;
+  --board-soft: #16251e;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --paper: #e8ece5;
+  --paper-2: #f4f7f1;
+  --ink: #101a15;
+  --ink-2: #45564d;
+  --line: #c3cec2;
+  --copper: #a4571f;
+  --board: #1d5a44;
+  --board-soft: #dbe7de;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { animation: none !important; transition: none !important; }
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 16.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  padding-left: var(--gutter);
+  padding-right: var(--gutter-r);
+}
+a { color: var(--copper); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--copper) 35%, transparent); }
+a:hover { border-bottom-color: var(--copper); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--copper); outline-offset: 3px; }
+.wrap { max-width: 1180px; margin: 0 auto; }
+
+/* шапка */
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  padding-block: 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand b { font-family: var(--display); font-weight: 600; font-size: 17px; letter-spacing: -.01em; }
+.brand span { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); letter-spacing: .04em; }
+.nav { display: flex; gap: 18px; flex-wrap: wrap; font-size: 14px; }
+.nav a { color: var(--ink-2); border-bottom-color: transparent; }
+.nav a:hover { color: var(--ink); border-bottom-color: var(--line); }
+
+/* герой */
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 48px; padding-block: 64px 48px; align-items: start; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; color: var(--ink-2); text-transform: uppercase; }
+h1 {
+  font-family: var(--display); font-weight: 600; font-size: clamp(34px, 5.6vw, 62px);
+  line-height: 1.02; letter-spacing: -.035em; margin: 18px 0 20px; text-wrap: balance;
+}
+.lede { font-size: clamp(17px, 1.5vw, 19px); color: var(--ink-2); max-width: 34em; margin: 0; }
+.lede b { color: var(--ink); font-weight: 600; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 28px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px;
+  border: 1px solid var(--ink); border-radius: 2px; font: 500 14.5px var(--body);
+  color: var(--paper); background: var(--ink); border-bottom: 1px solid var(--ink);
+}
+.btn:hover { background: var(--board); border-color: var(--board); color: #f7fbf8; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn.ghost:hover { background: var(--paper-2); color: var(--ink); border-color: var(--ink-2); }
+.btn small { font-family: var(--mono); font-size: 11px; opacity: .7; }
+
+/* карточка устройства */
+.plate {
+  background: var(--paper-2); border: 1px solid var(--line); border-radius: 3px;
+  padding: 18px 18px 16px; position: relative;
+}
+.plate::before {
+  content: ""; position: absolute; inset: 6px; border: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 2px; pointer-events: none;
+}
+.plate-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.plate-head .tag { font-family: var(--mono); font-size: 10.5px; letter-spacing: .09em; color: var(--ink-2); text-transform: uppercase; }
+.led { width: 8px; height: 8px; border-radius: 50%; background: var(--board); box-shadow: 0 0 0 3px color-mix(in srgb, var(--board) 18%, transparent); }
+.plate-row { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); font-size: 13.5px; }
+.plate-row span { color: var(--ink-2); }
+.plate-row b { font-family: var(--mono); font-weight: 500; font-size: 12.5px; text-align: right; }
+.plate-note { font-family: var(--mono); font-size: 11px; color: var(--ink-2); margin-top: 12px; line-height: 1.5; }
+
+/* полоса платформ */
+.band { border-block: 1px solid var(--line); background: var(--paper-2); }
+.band-in { display: flex; gap: 34px; flex-wrap: wrap; padding-block: 16px; font-family: var(--mono); font-size: 12px; color: var(--ink-2); letter-spacing: .02em; }
+.band-in b { color: var(--ink); font-weight: 500; }
+
+/* секции */
+section { padding-block: 64px; }
+.sec-head { display: grid; grid-template-columns: minmax(0, .42fr) minmax(0, 1fr); gap: 40px; margin-bottom: 40px; align-items: start; }
+h2 { font-family: var(--display); font-weight: 600; font-size: clamp(24px, 3vw, 34px); line-height: 1.12; letter-spacing: -.02em; margin: 0; text-wrap: balance; }
+.sec-head p { margin: 0; color: var(--ink-2); max-width: 46em; }
+
+/* список возможностей */
+.feature { display: grid; grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.1fr); gap: 28px; padding-block: 22px; border-top: 1px solid var(--line); align-items: baseline; }
+.feature:last-child { border-bottom: 1px solid var(--line); }
+.feature .k { font-family: var(--mono); font-size: 12px; letter-spacing: .06em; color: var(--copper); }
+.feature h3 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.feature p { margin: 0; color: var(--ink-2); font-size: 15px; }
+
+/* установка */
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.step { background: var(--paper-2); padding: 24px 22px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.step .n { font-family: var(--mono); font-size: 11px; color: var(--ink-2); letter-spacing: .08em; }
+.step h3 { margin: 0; font-size: 16.5px; font-weight: 600; }
+.step p { margin: 0; font-size: 14px; color: var(--ink-2); }
+.step code { font-family: var(--mono); font-size: 12.5px; background: var(--board-soft); color: var(--ink); padding: 2px 6px; border-radius: 2px; word-break: break-word; }
+pre {
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.65; overflow-x: auto;
+  background: var(--ink); color: var(--paper-2); padding: 18px 20px; border-radius: 2px; margin: 18px 0 0;
+}
+pre .c { color: #8fa79a; }
+.mono { font-family: var(--mono); font-size: .94em; }
+
+/* плагины */
+.plugins { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.plugin { background: var(--paper); padding: 18px 18px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.plugin .id { font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; color: var(--ink-2); }
+.plugin b { font-size: 15.5px; font-weight: 600; }
+.plugin p { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.plugin .req { margin-top: auto; font-family: var(--mono); font-size: 10.5px; color: var(--copper); padding-top: 8px; }
+
+/* железо */
+.hard { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.hard > div { background: var(--paper-2); padding: 26px 24px; min-width: 0; }
+.hard h3 { font-family: var(--display); font-size: 19px; font-weight: 600; margin: 0 0 12px; letter-spacing: -.01em; }
+.hard ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; font-size: 14.5px; color: var(--ink-2); }
+.hard li { display: grid; grid-template-columns: 16px 1fr; gap: 10px; }
+.hard li::before { content: "—"; font-family: var(--mono); color: var(--copper); }
+.hard .file { margin-top: 16px; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); word-break: break-all; }
+
+/* подпись */
+footer { border-top: 1px solid var(--line); padding-block: 34px 44px; display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+footer a { color: var(--ink-2); }
+footer .mono { font-family: var(--mono); font-size: 11.5px; }
+
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; gap: 32px; padding-block: 44px 32px; }
+  .sec-head { grid-template-columns: 1fr; gap: 14px; }
+  .feature { grid-template-columns: 1fr; gap: 6px; }
+  .steps { grid-template-columns: 1fr; }
+  .hard { grid-template-columns: 1fr; }
+  section { padding-block: 44px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand"><b>Playerok OS</b><span>v1.1.0</span></div>
+    <nav class="nav">
+      <a href="#inside">Что внутри</a>
+      <a href="#install">Установка</a>
+      <a href="#plugins">Плагины</a>
+      <a href="#hardware">Железо</a>
+      <a href="https://github.com/FIXCOIN-SS14/playerok-os/releases">Скачать</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" style="padding-top:56px">
+      <div>
+        <div class="eyebrow">Система для продавца · без облака</div>
+        <h1>Панель и бот для Playerok на своём железе.</h1>
+        <p class="lede">Один образ для Raspberry Pi и обычного ПК: веб-панель, Telegram-бот
+          Playerok Universal и модульные плагины. <b>Ваш диск, ваш аккаунт, ваш адрес панели.</b>
+          Ставится за десять минут, работает без подписки и чужих серверов.</p>
+        <div class="actions">
+          <a class="btn" href="https://github.com/FIXCOIN-SS14/playerok-os/releases">Скачать образ <small>v1.1.0</small></a>
+          <a class="btn ghost" href="#install">Как установить</a>
+        </div>
+      </div>
+
+      <aside class="plate" aria-label="Сводка устройства">
+        <div class="plate-head">
+          <span class="tag">Устройство</span>
+          <span class="led" aria-hidden="true"></span>
+        </div>
+        <div class="plate-row"><span>Номер</span><b>№ 48219375 · PLK-AB12-CD34</b></div>
+        <div class="plate-row"><span>Платформа</span><b>Raspberry Pi 5</b></div>
+        <div class="plate-row"><span>Панель</span><b>playerok-os.local</b></div>
+        <div class="plate-row"><span>Бот</span><b>работает · 3 ч 12 мин</b></div>
+        <div class="plate-row"><span>Плагины</span><b>files · tunnel · watchdog</b></div>
+        <div class="plate-note">Номер устройства выводится из железа и переживает
+          переустановку. По нему выпускаются офлайн-лицензии плагинов.</div>
+      </aside>
+    </section>
+  </main>
+</div>
+
+<div class="band">
+  <div class="wrap band-in">
+    <span><b>Raspberry Pi</b> 3 / 3B+ / 4 / 5 / 400 / 500 / Zero 2 W / CM3-5</span>
+    <span><b>ПК</b> x86_64: мини-ПК, сервер, виртуальная машина</span>
+    <span><b>Linux</b> Debian · Ubuntu · Raspberry Pi OS · Armbian</span>
+  </div>
+</div>
+
+<div class="wrap">
+  <section id="inside">
+    <div class="sec-head">
+      <h2>Что внутри</h2>
+      <p>Ядро — панель и бот. Всё остальное включается по одному плагину и
+        лицензируется на конкретное устройство. Выключенный плагин не занимает
+        ни портов, ни памяти.</p>
+    </div>
+
+    <div class="feature">
+      <div class="k">панель</div>
+      <h3>Управление с телефона и компьютера</h3>
+      <p>Порт 80, свой пароль, сессия без срока жизни (часы на Pi могут отставать).
+        Обзор, бот, Wi-Fi, файлы, редактор кода и root-терминал в браузере.</p>
+    </div>
+    <div class="feature">
+      <div class="k">бот</div>
+      <h3>Playerok Universal в отдельном окружении</h3>
+      <p>Python 3.12, systemd-сервис, токен и прокси из панели, логи на месте,
+        автозапуск после перезагрузки. Без токена сервис просто ждёт настройки.</p>
+    </div>
+    <div class="feature">
+      <div class="k">сеть</div>
+      <h3>Wi-Fi или кабель — без ручной настройки</h3>
+      <p>Если сети нет, поднимается точка доступа <b>PlayerokOS</b> и панель на
+        <b>10.42.0.1</b>. На ПК без Wi-Fi этот шаг пропускается сам.</p>
+    </div>
+    <div class="feature">
+      <div class="k">адрес</div>
+      <h3>Внешний адрес панели</h3>
+      <p>Cloudflare quick tunnel и сторож, который перезапускает истёкший адрес
+        и обновляет страницу <b>/go</b>. Домен покупать не нужно.</p>
+    </div>
+    <div class="feature">
+      <div class="k">лицензии</div>
+      <h3>Офлайн-лицензии по номеру устройства</h3>
+      <p>AES-256-GCM под ID устройства и подпись Ed25519. На другом устройстве
+        файл не расшифруется, приватный ключ в образ не входит.</p>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="sec-head">
+      <h2>Установка</h2>
+      <p>Три пути: образ на карту или диск, образ на ПК и установка поверх уже
+        работающего Linux. Пароль придумывается при первом запуске и пишется
+        в <span class="mono">PLAYEROK-PASSWORD.txt</span> на загрузочном разделе.</p>
+    </div>
+
+    <div class="steps">
+      <div class="step">
+        <div class="n">01 · Raspberry Pi</div>
+        <h3>Записать образ</h3>
+        <p>Raspberry Pi Imager → <code>Use custom</code> →
+           <code>playerok-os-pi-arm64-v1.1.0.img.xz</code> → SD-карта 8 ГБ+.
+           Пользователя и hostname в Imager не задавать.</p>
+      </div>
+      <div class="step">
+        <div class="n">02 · ПК</div>
+        <h3>Записать на USB или SSD</h3>
+        <p><code>playerok-os-pc-amd64-v1.1.0.img.xz</code> через balenaEtcher,
+           Rufus (dd) или <code>dd</code>. Загружается в UEFI и BIOS,
+           корень расширяется на весь диск.</p>
+      </div>
+      <div class="step">
+        <div class="n">03 · поверх Linux</div>
+        <h3>Поставить скриптом</h3>
+        <p>Debian, Ubuntu, Raspberry Pi OS, Armbian — панель и бот в системные
+           каталоги, без переустановки системы. Сеть и пакеты не трогаются.</p>
+      </div>
+    </div>
+
+<pre><span class="c"># поверх уже установленного Linux</span>
+git clone https://github.com/FIXCOIN-SS14/playerok-os.git
+cd playerok-os
+sudo bash install.sh --password 'мой-пароль'
+
+<span class="c"># первый запуск образа: панель поднимется сама</span>
+http://playerok-os.local      <span class="c"># или http://&lt;IP&gt;</span>
+http://10.42.0.1              <span class="c"># резервная точка доступа PlayerokOS</span></pre>
+  </section>
+
+  <section id="plugins">
+    <div class="sec-head">
+      <h2>Плагины</h2>
+      <p>Ставятся ZIP-архивом из панели. У каждого — свой API, страница и, если
+        нужно, службы. Требования к железу проверяются при включении: без Wi-Fi
+        и Ethernet режим роутера не включится и объяснит почему.</p>
+    </div>
+
+    <div class="plugins">
+      <div class="plugin"><span class="id">files</span><b>Файлы</b><p>Просмотр, загрузка, скачивание, переименование, удаление.</p></div>
+      <div class="plugin"><span class="id">code</span><b>Код</b><p>Редактор файлов панели с проверкой синтаксиса и бэкапами.</p></div>
+      <div class="plugin"><span class="id">tunnel</span><b>Внешний адрес</b><p>Cloudflare quick tunnel и сторож адреса.</p><div class="req">интернет · cloudflared</div></div>
+      <div class="plugin"><span class="id">router</span><b>Режим роутера</b><p>Ethernet → Wi-Fi: точка доступа, NAT, страница роутера.</p><div class="req">Wi-Fi + Ethernet</div></div>
+      <div class="plugin"><span class="id">watchdog</span><b>Telegram-сторож</b><p>Следит за ботом и устройством, присылает тревоги и отчёты.</p></div>
+    </div>
+  </section>
+
+  <section id="hardware">
+    <div class="sec-head">
+      <h2>Одно ядро на всех</h2>
+      <p>Отличия железа спрятаны в одном модуле: панель и плагины сами находят
+        сетевые интерфейсы, датчик температуры и вид устройства. Поэтому один и
+        тот же код живёт на Pi и на сервере.</p>
+    </div>
+
+    <div class="hard">
+      <div>
+        <h3>Raspberry Pi</h3>
+        <ul>
+          <li>3, 3B+, 4, 5, 400, 500, Zero 2 W, Compute Module 3/4/5</li>
+          <li>eth0 / wlan0, vcgencmd и флаги питания</li>
+          <li>точка доступа, режим роутера, mDNS playerok-os.local</li>
+          <li>сборка — один arm64-образ на все 64-битные модели</li>
+        </ul>
+        <div class="file">playerok-os-pi-arm64-v1.1.0.img.xz</div>
+      </div>
+      <div>
+        <h3>ПК, сервер, ВМ</h3>
+        <ul>
+          <li>x86_64, Debian 13, UEFI и BIOS Legacy</li>
+          <li>enp3s0 / wlp2s0 и любые другие имена интерфейсов</li>
+          <li>NetworkManager, корень расширяется на весь диск</li>
+          <li>без Wi-Fi панель работает по кабелю</li>
+        </ul>
+        <div class="file">playerok-os-pc-amd64-v1.1.0.img.xz</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="wrap">
+  <footer>
+    <span>Playerok OS · v1.1.0 · исходники MIT</span>
+    <span class="mono">
+      <a href="https://github.com/FIXCOIN-SS14/playerok-os">GitHub</a> ·
+      <a href="https://github.com/FIXCOIN-SS14/playerok-os/releases">Releases</a> ·
+      <a href="https://github.com/FIXCOIN-SS14/playerok-os/blob/main/docs/INSTALL.md">Документация</a>
+    </span>
+  </footer>
+</div>
+</body>
+</html>
