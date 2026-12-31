@@ -1,0 +1,72 @@
+name: build-installer
+
+# Собирает Windows-установщик Playerok OS (portable .exe с вшитым образом
+# Raspberry Pi) и прикладывает его к релизу.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия образа (без v)"
+        required: true
+        default: "1.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Скачать образ Pi из релиза
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p output
+          gh release download "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "playerok-os-pi-*.img.xz" \
+            --dir output
+          ls -lh output
+
+      - name: Помощник записи (PyInstaller)
+        shell: bash
+        run: |
+          python -m pip install --quiet pyinstaller
+          python -m PyInstaller --version
+
+      - name: Зависимости установщика
+        shell: bash
+        working-directory: installer
+        run: npm ci --no-audit --no-fund
+
+      - name: Сборка установщика
+        shell: bash
+        working-directory: installer
+        env:
+          VERSION: ${{ inputs.version }}
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          npm run dist -- --version "$VERSION"
+          ls -lh dist/*.exe
+          test -f "dist/PlayerokOS-Setup-v$VERSION.exe"
+
+      - name: Приложить к релизу
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release upload "v$VERSION" \
+            "installer/dist/PlayerokOS-Setup-v$VERSION.exe" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '[.assets[].name]'
