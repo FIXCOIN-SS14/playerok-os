@@ -14,6 +14,11 @@ on:
         description: "Версия (без v), например 1.1.0"
         required: true
         default: "1.1.0"
+      targets:
+        description: "Какие образы собирать"
+        type: choice
+        options: [all, pi, pc]
+        default: all
       release:
         description: "Опубликовать релиз v<версия> с образами"
         type: boolean
@@ -26,18 +31,30 @@ permissions:
   contents: write
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          TARGETS: ${{ inputs.targets || 'all' }}
+        run: |
+          case "$TARGETS" in
+            pi) echo 'matrix={"include":[{"target":"pi","runner":"ubuntu-24.04-arm"}]}' >> "$GITHUB_OUTPUT" ;;
+            pc) echo 'matrix={"include":[{"target":"pc","runner":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT" ;;
+            *)  echo 'matrix={"include":[{"target":"pi","runner":"ubuntu-24.04-arm"},{"target":"pc","runner":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT" ;;
+          esac
+
   build:
     name: build-${{ matrix.target }}
+    needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: pi
-            runner: ubuntu-24.04-arm
-          - target: pc
-            runner: ubuntu-latest
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Версия
         id: ver
