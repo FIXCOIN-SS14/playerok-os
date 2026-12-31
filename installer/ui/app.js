@@ -308,7 +308,7 @@ function showDone(profileNote) {
   $('done-icon').textContent = '✓';
   $('done-icon').classList.remove('err');
   $('done-title').textContent = 'Готово';
-  $('done-text').textContent = 'Образ записан. Выньте носитель, вставьте его в Raspberry Pi 3 и включите питание.';
+  $('done-text').textContent = 'Образ записан. Вставьте носитель в Raspberry Pi 3/4/5 и включите питание. Для обычного ПК образ не подходит — там система ставится скриптом install.sh на уже установленный Linux.';
   $('done-note').textContent = profileNote || '';
   $('done-note').classList.toggle('hidden', !profileNote);
   showPage('done');

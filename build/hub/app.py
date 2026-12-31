@@ -2,7 +2,8 @@
 """Playerok OS — minimal web control panel (FastAPI).
 
 Serves the dashboard, bot control, Wi-Fi management and a root PTY terminal.
-Runs on the Raspberry Pi as root on port 80.
+Runs on Raspberry Pi 3/4/5, mini-PCs and regular Linux machines as root on
+port 80; hardware differences are handled by platform_info.
 """
 import asyncio
 import fcntl
@@ -33,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 
 import device_identity
 import license_core
+import platform_info as plat
 import plugin_system
 
 BASE = Path(__file__).resolve().parent
@@ -55,6 +57,7 @@ CODE_FILES = [
     ("app.py", "Python — сервер и API панели"),
     ("plugin_system.py", "Python — система плагинов"),
     ("device_identity.py", "Python — личный номер устройства"),
+    ("platform_info.py", "Python — определение платформы (Pi/ПК/ВМ)"),
     ("static/index.html", "HTML — разметка интерфейса"),
     ("static/router.html", "HTML — страница роутера"),
     ("static/app.js", "JS — логика интерфейса"),
@@ -66,7 +69,7 @@ CODE_FILES = [
 CODE_EXT = {".py", ".html", ".js", ".css", ".json", ".txt", ".md", ".sh", ".service", ".conf", ".env"}
 CODE_MAX = 512 * 1024
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -248,6 +251,7 @@ def wifi_state() -> dict:
     return {
         "connected": bool(ssid) and ssid != HOTSPOT_CON,
         "hotspot": ssid == HOTSPOT_CON,
+        "available": plat.has_wifi(),
         "ssid": ssid,
         "interface": iface,
         "ip": ip,
@@ -347,40 +351,51 @@ def nmcli_values(out: str, prefix: str) -> list:
 
 
 def wan_info() -> dict:
-    carrier = sysfs("/sys/class/net/eth0/carrier") == "1"
+    # На Raspberry Pi это eth0, на ПК — enp3s0/enp1s0 и т. п.
+    eth = plat.ethernet_iface()
+    if not eth:
+        return {
+            "iface": "", "carrier": False, "connected": False, "ip": "",
+            "prefix": "", "gateway": "", "dns": [], "mac": "", "speed": None,
+            "online": False, "rx": 0, "tx": 0,
+        }
+    carrier = sysfs(f"/sys/class/net/{eth}/carrier") == "1"
     speed = None
     try:
-        raw_speed = int(sysfs("/sys/class/net/eth0/speed"))
+        raw_speed = int(sysfs(f"/sys/class/net/{eth}/speed"))
         if raw_speed > 0:
             speed = raw_speed
     except ValueError:
         pass
     rc, out, _ = run(
-        ["nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show", "eth0"],
+        ["nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "device", "show", eth],
         timeout=10,
     )
     addr = (nmcli_values(out, "IP4.ADDRESS") or [""])[0]
     ip, _, prefix = addr.partition("/")
     gateway = (nmcli_values(out, "IP4.GATEWAY") or [""])[0]
-    rx, tx = iface_dev_bytes("eth0")
+    rx, tx = iface_dev_bytes(eth)
     return {
-        "iface": "eth0",
+        "iface": eth,
         "carrier": carrier,
         "connected": carrier and bool(ip),
         "ip": ip,
         "prefix": prefix,
         "gateway": gateway,
         "dns": nmcli_values(out, "IP4.DNS"),
-        "mac": sysfs("/sys/class/net/eth0/address"),
+        "mac": sysfs(f"/sys/class/net/{eth}/address"),
         "speed": speed,
-        "online": default_via("eth0"),
+        "online": default_via(eth),
         "rx": rx,
         "tx": tx,
     }
 
 
 def iw_info() -> dict:
-    rc, out, _ = run(["iw", "dev", "wlan0", "info"], timeout=5)
+    wifi = plat.wifi_iface()
+    if not wifi:
+        return {"channel": None, "freq": None}
+    rc, out, _ = run(["iw", "dev", wifi, "info"], timeout=5)
     channel = freq = None
     m = re.search(r"channel\s+(\d+)\s+\((\d+)\s*MHz\)", out or "")
     if m:
@@ -390,7 +405,10 @@ def iw_info() -> dict:
 
 def iw_stations() -> list:
     """Клиенты, подключённые к точке доступа (iw station dump)."""
-    rc, out, _ = run(["iw", "dev", "wlan0", "station", "dump"], timeout=5)
+    wifi = plat.wifi_iface()
+    if not wifi:
+        return []
+    rc, out, _ = run(["iw", "dev", wifi, "station", "dump"], timeout=5)
     if rc != 0:
         return []
     stations = []
@@ -434,7 +452,11 @@ def dhcp_leases() -> list:
 
 
 def arp_table() -> list:
-    rc, out, _ = run(["ip", "-4", "neigh", "show", "dev", "wlan0"], timeout=5)
+    wifi = plat.wifi_iface()
+    cmd = ["ip", "-4", "neigh", "show"]
+    if wifi:
+        cmd += ["dev", wifi]
+    rc, out, _ = run(cmd, timeout=5)
     rows = []
     for line in (out or "").splitlines():
         parts = line.split()
@@ -500,8 +522,9 @@ def ap_info() -> dict:
     active = hotspot_active()
     info = iw_info()
     ip = ""
-    if active:
-        rc, out, _ = run(["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", "wlan0"], timeout=10)
+    wifi = plat.wifi_iface()
+    if active and wifi:
+        rc, out, _ = run(["nmcli", "-t", "-f", "IP4.ADDRESS", "device", "show", wifi], timeout=10)
         ip = (nmcli_values(out, "IP4.ADDRESS") or [""])[0].partition("/")[0]
     cfg = load_ap_config()
     return {
@@ -519,10 +542,13 @@ def ap_info() -> dict:
 def router_snapshot() -> dict:
     mode = router_mode_active()
     hotspot = hotspot_active()
-    lan_rx, lan_tx = iface_dev_bytes("wlan0")
+    wifi = plat.wifi_iface()
+    eth = plat.ethernet_iface()
+    lan_rx, lan_tx = iface_dev_bytes(wifi) if wifi else (0, 0)
     return {
         "mode": mode,
-        "cable": sysfs("/sys/class/net/eth0/carrier") == "1",
+        "capable": plat.router_capable(),
+        "cable": bool(eth) and sysfs(f"/sys/class/net/{eth}/carrier") == "1",
         "hotspot": hotspot,
         "wan": wan_info(),
         "ap": ap_info(),
@@ -594,14 +620,8 @@ def mem_info() -> dict:
 
 
 def temperature():
-    for path in ("/sys/class/thermal/thermal_zone0/temp",):
-        raw = read_file(path).strip()
-        if raw:
-            try:
-                return round(int(raw) / 1000.0, 1)
-            except ValueError:
-                pass
-    return None
+    """Температура SoC/CPU: thermal_zone, hwmon или vcgencmd (только Pi)."""
+    return plat.temperature()
 
 
 def uptime_seconds() -> int:
@@ -657,8 +677,8 @@ async def api_login(request: Request):
         await asyncio.sleep(0.6)
         raise HTTPException(status_code=401, detail="Неверный пароль")
     resp = JSONResponse({"ok": True})
-    # Сессионная cookie без Expires: на Pi 3 нет RTC, и при неверных часах
-    # браузер выбрасывал бы cookie с истёкшим сроком (вечный логин-цикл).
+    # Сессионная cookie без Expires: у Raspberry Pi нет RTC, и при неверных
+    # часах браузер выбрасывал бы cookie с истёкшим сроком (вечный логин-цикл).
     resp.set_cookie("pl_session", session_token(), httponly=True, samesite="lax", path="/")
     return resp
 
@@ -700,12 +720,24 @@ async def api_status(_=Depends(require_auth)):
     bot = await asyncio.to_thread(bot_state)
     wifi = await asyncio.to_thread(wifi_state)
     device = await asyncio.to_thread(device_identity.read_or_create)
+    info = await asyncio.to_thread(plat.describe)
     return {
         "version": VERSION,
         "hostname": socket.gethostname(),
         "device": {
             "id": device.get("id", ""),
             "number": device.get("number", ""),
+        },
+        "platform": {
+            "family": info["family"],
+            "name": info["name"],
+            "model": info["model"],
+            "arch": info["arch"],
+            "wifi": info["wifi"],
+            "wifi_iface": info["wifi_iface"],
+            "ethernet_iface": info["ethernet_iface"],
+            "router_capable": info["router_capable"],
+            "vcgencmd": info["vcgencmd"],
         },
         "uptime": uptime_seconds(),
         "bot": bot,
@@ -1309,6 +1341,8 @@ async def api_device(_=Depends(require_auth)):
         "number": data.get("number", ""),
         "created_at": data.get("created_at"),
         "source": data.get("source", ""),
+        "platform": data.get("platform", ""),
+        "name": plat.name(),
         "tampered": bool(data.get("tampered")),
     }
 
@@ -1484,7 +1518,7 @@ button:hover{{border-color:var(--accent);color:var(--accent)}}
 <div class="card">
   <div class="brand"><i></i>Playerok <b>OS</b></div>
   <h1>Внешний адрес панели</h1>
-  <p class="sub">Обновляется каждые 15 секунд. Адрес меняется после перезагрузки Pi.</p>
+  <p class="sub">Обновляется каждые 15 секунд. Адрес меняется после перезагрузки устройства.</p>
   {main}
   <div class="row">{copy_btn}<button onclick="location.reload()">Обновить</button></div>
   <div class="meta">Локально панель: <b>{local}</b></div>

@@ -1,15 +1,24 @@
 #!/bin/bash
-# Поднимает точку доступа PlayerokOS на wlan0 через NetworkManager.
+# Поднимает точку доступа PlayerokOS на Wi-Fi адаптере через NetworkManager.
 # Имя и пароль можно задать файлами /etc/playerok-router/ssid и /etc/playerok-router/pass
 # (их пишет страница роутера). Без файлов — значения по умолчанию.
 # --restart пересоздаёт точку доступа даже если она уже включена (после смены имени/пароля).
+# Имя Wi-Fi интерфейса берётся у playerok-platform (wlan0 на Pi, wlp2s0 на ПК).
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+plat() { /usr/local/bin/playerok-platform "$@" 2>/dev/null || true; }
+WLAN=$(plat --wifi-iface)
 
 CON="PlayerokOS"
 CONF_DIR="/etc/playerok-router"
 SSID="PlayerokOS"
 PASS="playerok1234"
+
+if [ -z "$WLAN" ]; then
+    echo "В этом устройстве нет Wi-Fi адаптера — точка доступа недоступна"
+    exit 3
+fi
 
 FORCE=0
 case "${1:-}" in
@@ -41,7 +50,7 @@ fi
 # При --restart активное подключение удаляем и создаём заново с новыми параметрами.
 nmcli con delete "$CON" >/dev/null 2>&1 || true
 
-out=$(nmcli --wait 30 device wifi hotspot ifname wlan0 con-name "$CON" ssid "$SSID" password "$PASS" 2>&1)
+out=$(nmcli --wait 30 device wifi hotspot ifname "$WLAN" con-name "$CON" ssid "$SSID" password "$PASS" 2>&1)
 rc=$?
 if [ $rc -ne 0 ]; then
     echo "$out"

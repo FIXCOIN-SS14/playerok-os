@@ -36,8 +36,38 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import license_core
+import platform_info as plat
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+
+# Аппаратные требования из манифеста ("requires": ["wifi", "ethernet"]).
+# Проверяются по реальному железу: на ПК без Wi-Fi плагин роутера не включится.
+HARDWARE_REQUIREMENTS = {
+    "wifi": ("Wi-Fi адаптер", lambda: plat.has_wifi()),
+    "ethernet": ("проводной Ethernet", lambda: bool(plat.ethernet_iface())),
+    "raspberry_pi": ("Raspberry Pi", lambda: plat.is_raspberry_pi()),
+    "vcgencmd": ("vcgencmd (Raspberry Pi)", lambda: plat.has_vcgencmd()),
+    "network_manager": ("NetworkManager", lambda: shutil.which("nmcli") is not None),
+}
+
+
+def missing_requirements(manifest: dict) -> list[str]:
+    """Человекочитаемый список невыполненных аппаратных требований плагина."""
+    missing = []
+    for key in manifest.get("requires") or []:
+        check = HARDWARE_REQUIREMENTS.get(str(key))
+        if not check:
+            continue
+        label, probe = check
+        try:
+            ok = bool(probe())
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            missing.append(label)
+    return missing
+
+
 SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.(service|timer)$")
 SCHEMA = 1
 MAX_ZIP_BYTES = 32 * 1024 * 1024
@@ -227,6 +257,7 @@ def list_plugins() -> list[dict]:
                 "services": manifest["service"],
                 "service_state": {s: _service_state(s) for s in manifest["service"]},
                 "load_error": LOAD_ERRORS.get(pid, ""),
+                "requirements_missing": missing_requirements(manifest),
                 "license": license_core.status(pid, manifest["license_required"]),
             })
     return result
@@ -320,6 +351,11 @@ def set_enabled(pid: str, on: bool) -> dict:
         lic = license_core.status(pid, True)
         if not lic.get("valid"):
             raise PluginError("Нужна лицензия: " + str(lic.get("message") or "не установлена"))
+    if on:
+        missing = missing_requirements(manifest)
+        if missing:
+            raise PluginError("Плагин недоступен на этом устройстве: нет "
+                              + ", ".join(missing))
     data = read_state()
     installed = data.get("installed") if isinstance(data.get("installed"), dict) else {}
     installed[pid] = {

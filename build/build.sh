@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-#  Playerok OS — сборка образа для Raspberry Pi 3 (arm64)
+#  Playerok OS — сборка образа для Raspberry Pi 3 / 4 / 5 / Zero 2 W (arm64)
 #  Запускать в WSL (Ubuntu) от root:
 #     wsl -u root -e bash /path/to/build.sh
 # ============================================================
@@ -334,6 +334,7 @@ cp -a "$HERE/hub/app.py" "$MNT/opt/playerok-hub/app.py"
 cp -a "$HERE/hub/plugin_system.py" "$MNT/opt/playerok-hub/plugin_system.py"
 cp -a "$HERE/hub/device_identity.py" "$MNT/opt/playerok-hub/device_identity.py"
 cp -a "$HERE/hub/license_core.py" "$MNT/opt/playerok-hub/license_core.py"
+cp -a "$HERE/hub/platform_info.py" "$MNT/opt/playerok-hub/platform_info.py"
 cp -a "$HERE/hub/static/index.html" "$MNT/opt/playerok-hub/static/"
 cp -a "$HERE/hub/static/app.js" "$MNT/opt/playerok-hub/static/"
 cp -a "$HERE/hub/static/files.js" "$MNT/opt/playerok-hub/static/"
@@ -401,7 +402,7 @@ log "Устанавливаю скрипты и systemd-сервисы"
 cp -a "$HERE/overlay/." "$MNT/"
 for f in playerok-hotspot playerok-netcheck playerok-routerd playerok-firstrun \
          playerok-device-id playerok-plugin playerok-cloudflared-run \
-         playerok-tunnel-guard pluniversal; do
+         playerok-tunnel-guard playerok-platform pluniversal; do
     [ -e "$MNT/usr/local/bin/$f" ] && chmod +x "$MNT/usr/local/bin/$f"
 done
 chmod +x "$MNT/root/playerokuniversal/run.sh"
@@ -414,6 +415,7 @@ find "$MNT/opt/playerok-hub" -xdev ! -type l -exec chmod go-w {} + 2>/dev/null |
 chmod 644 "$MNT/opt/playerok-hub/app.py" "$MNT/opt/playerok-hub/plugin_system.py" \
           "$MNT/opt/playerok-hub/device_identity.py" \
           "$MNT/opt/playerok-hub/license_core.py" \
+          "$MNT/opt/playerok-hub/platform_info.py" \
           "$MNT"/opt/playerok-hub/static/*.html \
           "$MNT"/opt/playerok-hub/static/*.js "$MNT"/opt/playerok-hub/static/*.css \
           "$MNT"/opt/playerok-hub/static/vendor/* 2>/dev/null || true
@@ -522,7 +524,7 @@ if [ -f "$MNT/etc/systemd/system/playerok-router.service" ]; then
 fi
 cat > "$MNT/etc/motd" <<EOF
 
-  Playerok OS  ·  Raspberry Pi 3
+  Playerok OS  ·  Raspberry Pi 3 / 4 / 5 / Zero 2 W
   ────────────────────────────────────────────
   Веб-панель:  http://playerok-os.local  (или IP)
   Номер устройства: playerok-device-id
@@ -563,6 +565,7 @@ log "Проверяю образ"
 for f in /root/playerokuniversal/bot.py /root/playerokuniversal/run.sh \
          /opt/playerok-hub/app.py /opt/playerok-hub/plugin_system.py \
          /opt/playerok-hub/device_identity.py /opt/playerok-hub/license_core.py \
+         /opt/playerok-hub/platform_info.py \
          /opt/playerok-hub/static/vendor/xterm.js \
          /etc/systemd/system/playerok-hub.service /etc/systemd/system/playerokuniversal.service \
          /etc/systemd/system/playerok-firstrun.service \
@@ -575,6 +578,7 @@ for f in /root/playerokuniversal/bot.py /root/playerokuniversal/run.sh \
          /usr/local/bin/playerok-plugin /usr/local/bin/playerok-cloudflared-run \
          /usr/local/bin/playerok-tunnel-guard \
          /usr/local/bin/pluniversal /usr/local/bin/playerok-hotspot \
+         /usr/local/bin/playerok-platform \
          /etc/playerok-os-version; do
     [ -e "$MNT$f" ] || die "В образе отсутствует $f"
 done
@@ -588,8 +592,8 @@ chroot_exec python3 -m py_compile /usr/local/bin/playerok-device-id \
     || die "скрипты плагинов/туннеля не компилируются"
 chroot_exec /opt/playerok-hub/venv/bin/python -m py_compile \
     /opt/playerok-hub/plugin_system.py /opt/playerok-hub/device_identity.py \
-    /opt/playerok-hub/license_core.py \
-    || die "plugin_system/device_identity/license_core не компилируются"
+    /opt/playerok-hub/license_core.py /opt/playerok-hub/platform_info.py \
+    || die "plugin_system/device_identity/license_core/platform_info не компилируются"
 chroot_exec python3 -c "import cryptography; print('system crypto ok')" \
     || die "python3-cryptography не установлен"
 chroot_exec rm -rf /usr/local/bin/__pycache__ /opt/playerok-hub/__pycache__
@@ -675,11 +679,11 @@ SHA_IMG=$(sha256sum "$IMG" | awk '{print $1}')
 if [ "$COMPRESS" = "1" ]; then
     log "Сжимаю образ (xz, это долго)"
     xz -T2 -6 -k -f "$IMG"
-    FINAL="$OUT/playerok-os-pi3-arm64-v${OS_VERSION}.img.xz"
+    FINAL="$OUT/playerok-os-pi-arm64-v${OS_VERSION}.img.xz"
     mv -f "$IMG.xz" "$FINAL"
     SHA=$(sha256sum "$FINAL" | awk '{print $1}')
 else
-    FINAL="$OUT/playerok-os-pi3-arm64-v${OS_VERSION}.img"
+    FINAL="$OUT/playerok-os-pi-arm64-v${OS_VERSION}.img"
     mv -f "$IMG" "$FINAL"
     SHA="$SHA_IMG"
 fi
@@ -687,7 +691,7 @@ SIZE=$(du -h "$FINAL" | cut -f1)
 rm -f "$IMG"
 
 cat > "$OUT/BUILD-INFO.txt" <<EOF
-Playerok OS для Raspberry Pi 3 (arm64)
+Playerok OS для Raspberry Pi 3/4/5/Zero 2 W (arm64)
 Версия: $OS_VERSION
 Собрано: $(date -Is)
 Базовый образ: $(basename "$IMG_URL")

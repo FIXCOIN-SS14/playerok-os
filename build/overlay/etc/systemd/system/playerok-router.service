@@ -2,7 +2,9 @@
 Description=Playerok OS router mode (Ethernet uplink, Wi-Fi hotspot)
 Wants=NetworkManager.service
 After=NetworkManager.service
-ConditionPathExists=/sys/class/net/eth0
+# Режим роутера возможен только там, где есть и Wi-Fi, и отдельный Ethernet.
+ConditionPathExists=/usr/local/bin/playerok-platform
+ExecCondition=/usr/local/bin/playerok-platform --router-capable
 
 [Service]
 Type=simple

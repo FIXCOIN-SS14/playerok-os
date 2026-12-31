@@ -223,7 +223,8 @@ function renderStatus(s) {
   $("ov-uptime").textContent = "включён: " + fmtUptime(s.uptime);
 
   $("ov-url").textContent = location.origin;
-  $("ov-wifi").textContent = w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено");
+  $("ov-wifi").textContent = w.available === false ? "нет адаптера"
+    : (w.hotspot ? "точка доступа PlayerokOS" : (w.ssid || "не подключено"));
   $("ov-ip").textContent = w.ip || "—";
   $("ov-host").textContent = s.hostname || "—";
   if ($("ov-device")) {
@@ -243,6 +244,15 @@ function renderStatus(s) {
 
 function renderWifi(s) {
   const w = (s && s.wifi) || {};
+  const noWifi = w.available === false;
+  if (noWifi) {
+    $("wifi-state").textContent = "Нет Wi-Fi адаптера";
+    $("wifi-state").className = "big";
+    $("wifi-sub").textContent = "В этом устройстве нет Wi-Fi. Панель и бот работают через Ethernet.";
+    $("btn-wifi-scan").disabled = true;
+    $("btn-hotspot").disabled = true;
+    return;
+  }
   $("wifi-state").textContent = w.hotspot ? "Точка доступа" : w.connected ? "Подключено" : "Не подключено";
   $("wifi-state").className = "big " + (w.connected || w.hotspot ? "good" : "bad");
   let sub = "";

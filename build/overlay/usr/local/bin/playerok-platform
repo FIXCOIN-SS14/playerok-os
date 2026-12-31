@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+"""Playerok OS — сведения о железе для скриптов и плагинов.
+
+Обёртка над /opt/playerok-hub/platform_info.py:
+    playerok-platform                 # JSON целиком
+    playerok-platform --name          # «Raspberry Pi 4 Model B» / «Компьютер (amd64)»
+    playerok-platform --wifi-iface    # wlan0 / wlp2s0 / пусто
+    playerok-platform --eth-iface     # eth0 / enp3s0 / пусто
+    playerok-platform --temp          # 42.7 или пусто
+    playerok-platform --is-pi         # 1/0
+    playerok-platform --router-capable# 1/0
+    playerok-platform --field=arch
+"""
+import json
+import sys
+
+sys.path.insert(0, "/opt/playerok-hub")
+
+try:
+    import platform_info
+except Exception:  # noqa: BLE001
+    # Панель не установлена — отдаём минимум, чтобы скрипты не падали.
+    print(json.dumps({"family": "unknown", "name": "Playerok OS",
+                      "arch": "", "wifi_iface": "", "ethernet_iface": ""},
+                     ensure_ascii=False))
+    sys.exit(1)
+
+sys.exit(platform_info.main(sys.argv))

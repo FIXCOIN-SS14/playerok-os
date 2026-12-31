@@ -1,14 +1,20 @@
 #!/bin/bash
 # Playerok OS — режим роутера.
-# Если в eth0 воткнут кабель и по нему есть интернет (адрес + маршрут по умолчанию):
+# Если в проводной интерфейс воткнут кабель и по нему есть интернет
+# (адрес + маршрут по умолчанию):
 #   * бот playerokuniversal и Telegram-сторож временно останавливаются;
 #   * Wi-Fi переводится в точку доступа PlayerokOS;
 #   * панель на / показывает страницу роутера.
 # Кабель вынут — точка доступа выключается, бот и сторож возвращаются.
+# Имена интерфейсов берутся у playerok-platform: на Raspberry Pi это
+# eth0/wlan0, на ПК — enp3s0/wlp2s0 и подобные.
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-ETH=eth0
+plat() { /usr/local/bin/playerok-platform "$@" 2>/dev/null || true; }
+ETH=$(plat --eth-iface)
+WIFI=$(plat --wifi-iface)
+
 AP_CON=PlayerokOS
 AP_IP=10.42.0.1
 HOTSPOT=/usr/local/bin/playerok-hotspot
@@ -23,6 +29,11 @@ DEBOUNCE_IN=2     # 2 проверки подряд (10 с) — включаем
 DEBOUNCE_OUT=3    # 3 проверки подряд (15 с) — возвращаем обычный режим
 
 log() { echo "[$(date -Is)] $*"; }
+
+if [ -z "$ETH" ] || [ -z "$WIFI" ]; then
+    log "нет пары Ethernet + Wi-Fi (eth='$ETH' wifi='$WIFI') — режим роутера недоступен"
+    exit 0
+fi
 
 # Есть ли в eth0 кабель и интернет по нему.
 eth_uplink() {
@@ -100,7 +111,7 @@ enter_router() {
     # Одно радио: освобождаем его от клиентского подключения к домашней сети.
     # Автоподключение на время режима роутера выключаем, иначе NetworkManager
     # может вернуть домашнюю сеть в паузе между отключением и стартом точки доступа.
-    nmcli device set wlan0 autoconnect no >/dev/null 2>&1 || true
+    nmcli device set "$WIFI" autoconnect no >/dev/null 2>&1 || true
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         log "отключаю Wi-Fi-клиент «$name»"
@@ -126,18 +137,18 @@ leave_router() {
     log "кабель отключён — возвращаю обычный режим"
     rm -f "$MODE_FILE"
     nmcli connection down "$AP_CON" >/dev/null 2>&1 || true
-    nmcli device set wlan0 autoconnect yes >/dev/null 2>&1 || true
+    nmcli device set "$WIFI" autoconnect yes >/dev/null 2>&1 || true
 
     # NetworkManager сам подключит сохранённую домашнюю сеть; помогаем, если не успел.
-    nmcli device connect wlan0 >/dev/null 2>&1 || true
+    nmcli device connect "$WIFI" >/dev/null 2>&1 || true
     for i in 1 2 3 4; do
         sleep 5
-        if nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -q '^wlan0:connected'; then
+        if nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -q "^$WIFI:connected"; then
             log "Wi-Fi-клиент восстановлен"
             resume_services
             return 0
         fi
-        [ "$i" -eq 2 ] && nmcli device connect wlan0 >/dev/null 2>&1 || true
+        [ "$i" -eq 2 ] && nmcli device connect "$WIFI" >/dev/null 2>&1 || true
     done
 
     log "нет доступной Wi-Fi-сети — оставляю точку доступа для настройки"
@@ -150,7 +161,7 @@ mkdir -p "$STATE_DIR"
 chmod 755 "$STATE_DIR"
 # После падения/перезапуска службы не оставляем Wi-Fi без автоподключения.
 if [ "$(cat "$MODE_FILE" 2>/dev/null || true)" != "router" ]; then
-    nmcli device set wlan0 autoconnect yes >/dev/null 2>&1 || true
+    nmcli device set "$WIFI" autoconnect yes >/dev/null 2>&1 || true
 else
     # Служба перезапустилась в уже включённом режиме роутера — довести паузу до конца.
     pause_services

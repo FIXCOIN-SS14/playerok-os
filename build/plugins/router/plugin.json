@@ -8,6 +8,7 @@
   "backend": "plugin.py",
   "ui": "ui",
   "service": ["playerok-router.service"],
+  "requires": ["wifi", "ethernet", "network_manager"],
   "tab": { "id": "router", "title": "Роутер", "icon": "router", "order": 70 },
   "license_required": true
 }

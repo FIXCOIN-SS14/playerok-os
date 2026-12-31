@@ -104,9 +104,10 @@ sudo mkdir -p "$INSTALL_DIR"
 sudo tee "$INSTALL_DIR/watchdog.py" >/dev/null <<'PYEOF'
 #!/usr/bin/env python3
 """
-Сторож для Playerok Universal на Raspberry Pi (версия 2).
+Сторож для Playerok Universal на Raspberry Pi и ПК (версия 2).
 
-Следит за службой бота и за самой Raspberry Pi, пишет в Telegram, если что-то не так.
+Следит за службой бота и за самим устройством (Raspberry Pi или компьютер),
+пишет в Telegram, если что-то не так.
 Только стандартная библиотека Python, ничего ставить не нужно.
 
   python3 watchdog.py --setup                    первичная настройка (спросит токен и т.д.)
@@ -117,9 +118,11 @@ sudo tee "$INSTALL_DIR/watchdog.py" >/dev/null <<'PYEOF'
 """
 import argparse
 import collections
+import glob
 import html
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -130,6 +133,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# Единый источник сведений о железе (Raspberry Pi / ПК / ВМ).
+# На Pi-образе лежит в /opt/playerok-hub/platform_info.py; если модуля нет —
+# работаем по старым путям (/proc/device-tree/model, vcgencmd, thermal_zone0).
+try:
+    sys.path.insert(0, "/opt/playerok-hub")
+    import platform_info as plat
+except Exception:  # noqa: BLE001 — модуль необязателен
+    plat = None
 
 VERSION = "2.1"
 CONFIG_PATH = os.environ.get("WATCHDOG_CONFIG", "/etc/playerok-watchdog/config.json")
@@ -161,25 +173,46 @@ DEFAULTS = {
 }
 CFG = dict(DEFAULTS)
 
-USER_AGENT = "Mozilla/5.0 (X11; Linux aarch64) playerok-watchdog/2.0"
+USER_AGENT = "Mozilla/5.0 (X11; Linux %s) playerok-watchdog/2.0" % (platform.machine() or "unknown")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def is_pi():
+    """True, если устройство — Raspberry Pi (нужно только для эмодзи 🍓/🖥)."""
+    if plat is not None:
+        try:
+            return bool(plat.is_raspberry_pi())
+        except Exception:
+            pass
+    return os.path.exists("/proc/device-tree/model")
+
+
+def device_name():
+    """Человекочитаемое имя устройства для сообщений: «Raspberry Pi 4 Model B», «Компьютер (amd64)»."""
+    if plat is not None:
+        try:
+            return plat.name() or "Устройство"
+        except Exception:
+            pass
+    return "Raspberry Pi" if os.path.exists("/proc/device-tree/model") else "Компьютер"
+
 
 HELP = (
     "<b>Сторож бота v%s</b>\n"
     "/menu — меню с кнопками\n"
-    "/status — состояние бота и Raspberry Pi\n"
+    "/status — состояние бота и устройства\n"
     "/log — последние строки логов (<code>/log 50</code> — сколько строк)\n"
     "/errors — последние ошибки из логов бота\n"
     "/restart — перезапустить бота\n"
     "/bot_stop, /bot_start — остановить / запустить бота (со слежением)\n"
     "/ping — проверка связи: Telegram, Playerok, интернет\n"
-    "/ip — адрес Pi в сети и сила Wi-Fi\n"
+    "/ip — адрес устройства в сети и сила Wi-Fi\n"
     "/site — активный адрес панели (как /go)\n"
-    "/reboot — перезагрузить Pi (спросит подтверждение)\n"
+    "/reboot — перезагрузить устройство (спросит подтверждение)\n"
     "/report — отчёт прямо сейчас\n"
     "/pause, /resume — пауза слежения\n\n"
     "Сам напишу, если бот упал, завис или перезапустился, в его логах появились ошибки, "
-    "Pi перегрелась, кончается место или память, не хватает питания, пропадал интернет."
+    "устройство перегрелось, кончается место или память, не хватает питания, пропадал интернет."
 ) % VERSION
 
 
@@ -404,11 +437,28 @@ def last_log_age():
 
 
 def cpu_temp():
-    try:
-        with open("/sys/class/thermal/thermal_zone0/temp") as f:
-            return int(f.read()) / 1000
-    except (OSError, ValueError):
-        return None
+    """Температура процессора (°C) или None, если датчика нет."""
+    if plat is not None:
+        try:
+            return plat.temperature()
+        except Exception:
+            pass
+    # Запасной путь без platform_info: thermal_zone* (любой), затем hwmon.
+    for path in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp")):
+        try:
+            with open(path) as f:
+                return int(f.read().strip()) / 1000
+        except (OSError, ValueError):
+            continue
+    for path in sorted(glob.glob("/sys/class/hwmon/hwmon*/temp*_input")):
+        try:
+            with open(path) as f:
+                value = int(f.read().strip()) / 1000
+        except (OSError, ValueError):
+            continue
+        if -40 < value < 150:
+            return value
+    return None
 
 
 def mem_available_mb():
@@ -431,7 +481,13 @@ def disk_free_pct():
 
 
 def throttled_raw():
-    """Флаги питания/перегрева Raspberry Pi (vcgencmd get_throttled) или None, если команды нет."""
+    """Флаги питания/перегрева (только Raspberry Pi, vcgencmd get_throttled) или None, если команды нет."""
+    if plat is not None:
+        try:
+            if not plat.has_vcgencmd():
+                return None
+        except Exception:
+            pass
     rc, out = sh(["vcgencmd", "get_throttled"])
     if rc != 0 or "=" not in out:
         return None
@@ -550,7 +606,7 @@ def status_text(mon=None):
     if age is not None:
         lines.append("📝 последний лог: %s назад" % fmt_dur(age))
     lines.append("")
-    lines.append("🍓 <b>Raspberry Pi</b>")
+    lines.append(("🍓 " if is_pi() else "🖥 ") + "<b>%s</b>" % esc(device_name()))
     pu = pi_uptime_sec()
     if pu is not None:
         lines.append("⏱ работает без перезагрузки: " + fmt_dur(pu))
@@ -664,7 +720,7 @@ def menu_markup(mon=None):
         [{"text": "🌐 Проверка связи", "callback_data": "net"},
          {"text": "▶️ Продолжить слежение" if paused else "⏸ Пауза", "callback_data": "pz"}],
         [{"text": "🌐 Адрес панели", "callback_data": "site"}],
-        [{"text": "🔁 Перезагрузить Pi", "callback_data": "rb"}],
+        [{"text": "🔁 Перезагрузить устройство", "callback_data": "rb"}],
     ]}
 
 
@@ -758,7 +814,7 @@ class Monitor:
                      % CFG["max_auto_restarts_per_hour"])
                 self.limit_notified = True
 
-    # --- здоровье Raspberry Pi ---
+    # --- здоровье устройства ---
     def cool(self, key, now, minutes=None):
         """True, если тревогу с этим ключом уже можно слать (и запоминает время)."""
         minutes = CFG["alert_cooldown_min"] if minutes is None else minutes
@@ -770,17 +826,20 @@ class Monitor:
     def check_health(self, now):
         t = cpu_temp()
         if CFG["temp_alert_c"] and t is not None and t >= CFG["temp_alert_c"] and self.cool("temp", now):
-            send("🌡 <b>Pi перегревается:</b> %.0f °C (порог %d). Проверь охлаждение и вентиляцию." % (t, CFG["temp_alert_c"]))
+            send("🌡 <b>%s перегревается:</b> %.0f °C (порог %d). Проверь охлаждение и вентиляцию."
+                 % (esc(device_name()), t, CFG["temp_alert_c"]))
         d = disk_free_pct()
         if CFG["disk_alert_free_pct"] and d is not None and d[0] < CFG["disk_alert_free_pct"] and self.cool("disk", now):
             send("💽 <b>Мало места на карте:</b> свободно %.1f ГБ (%.0f%%). Почисти логи и ненужные файлы." % (d[1], d[0]))
         m = mem_available_mb()
         if CFG["ram_alert_free_mb"] and m is not None and m < CFG["ram_alert_free_mb"] and self.cool("ram", now):
-            send("💾 <b>Мало свободной памяти:</b> %.0f МБ. Pi может начать тормозить или перезагрузиться." % m)
+            send("💾 <b>Мало свободной памяти:</b> %.0f МБ. %s может начать тормозить или перезагрузиться."
+                 % (m, esc(device_name())))
         raw = throttled_raw()
         if raw is not None:
             if raw & 0x10000 and not self.uv_past_reported:
-                send("⚡ С момента включения были просадки питания. Если Pi зависает — смени зарядку или кабель.")
+                send("⚡ С момента включения были просадки питания. Если %s зависает — смени зарядку или кабель."
+                     % esc(device_name()))
                 self.uv_past_reported = True
 
     def check_net(self, now):
@@ -911,7 +970,8 @@ def do_action(action, mon, arg=None, msg_date=None):
     elif action == "pause_toggle":
         do_action("resume" if mon.paused.is_set() else "pause", mon)
     elif action == "reboot_ask":
-        send("🔁 <b>Перезагрузить Raspberry Pi?</b>\nБот и сторож запустятся сами примерно через минуту.",
+        send("🔁 <b>Перезагрузить %s?</b>\nБот и сторож запустятся сами примерно через минуту."
+             % esc(device_name()),
              queue=False, markup=confirm_markup())
     elif action == "reboot_yes":
         if msg_date and time.time() - msg_date <= 120:
@@ -1032,7 +1092,7 @@ def setup(conf_path=None):
     else:
         svc = input("\nИмя службы основного бота [%s]: " % DEFAULTS["service"]).strip()
         CFG["service"] = svc or DEFAULTS["service"]
-        print("\nНеобязательно: ссылка-пинг с healthchecks.io. Если сама Pi выключится или пропадёт")
+        print("\nНеобязательно: ссылка-пинг с healthchecks.io. Если само устройство выключится или пропадёт")
         print("интернет, сторож не сможет написать — а healthchecks напишет за него.")
         CFG["ping_url"] = input("Ping URL [Enter = пропустить]: ").strip()
         chat_id, name = None, ""

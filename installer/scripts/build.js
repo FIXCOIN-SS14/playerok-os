@@ -10,7 +10,7 @@ const arg = (name, def) => {
 };
 
 const root = path.resolve(__dirname, '..');
-const version = arg('version', '1.0.1');
+const version = arg('version', '1.1.0');
 
 function parseBuildInfo() {
   try {
@@ -36,7 +36,7 @@ function sha256File(file) {
 
 const info = parseBuildInfo();
 const sourceImage = arg('image', path.resolve(
-  root, '..', 'output', `playerok-os-pi3-arm64-v${version}.img.xz`,
+  root, '..', 'output', `playerok-os-pi-arm64-v${version}.img.xz`,
 ));
 if (!fs.existsSync(sourceImage)) {
   console.error(`Образ не найден: ${sourceImage}`);
@@ -55,7 +55,7 @@ const embeddedBytes = fs.statSync(embedded).size;
 const data = {
   version,
   embedded: true,
-  image_url: `https://github.com/FIXCOIN-SS14/playerok-os/releases/download/v${version}/playerok-os-pi3-arm64-v${version}.img.xz`,
+  image_url: `https://github.com/FIXCOIN-SS14/playerok-os/releases/download/v${version}/playerok-os-pi-arm64-v${version}.img.xz`,
   sha256: sha,
   image_size: size,
   release_url: `https://github.com/FIXCOIN-SS14/playerok-os/releases/tag/v${version}`,

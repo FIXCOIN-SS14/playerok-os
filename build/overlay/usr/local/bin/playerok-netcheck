@@ -1,11 +1,17 @@
 #!/bin/bash
 # Если после загрузки нет интернета — поднимаем точку доступа для настройки.
+# На машинах без Wi-Fi адаптера (обычный ПК, сервер) шаг пропускается.
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 log() { echo "[$(date -Is)] $*"; }
 
 sleep 15
+
+if [ -z "$(/usr/local/bin/playerok-platform --wifi-iface 2>/dev/null || true)" ]; then
+    log "Wi-Fi адаптера нет — резервная точка доступа не нужна"
+    exit 0
+fi
 
 for _ in $(seq 1 9); do
     if ip -4 route show default 2>/dev/null | grep -q .; then
