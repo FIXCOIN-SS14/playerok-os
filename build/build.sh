@@ -37,7 +37,7 @@ case "$TARGET" in
         ;;
     pc)
         TARGET_ARCH=amd64
-        PLATFORM_LABEL="ПК / мини-ПК / сервер (amd64)"
+        PLATFORM_LABEL="ПК / мини-ПК / сервер"
         BOOT_MNT=/boot/efi
         BASE_FORMAT=qcow2
         IMG_URL="${IMG_URL:-https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2}"
