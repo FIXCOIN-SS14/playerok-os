@@ -1,0 +1,63 @@
+name: boot-test-pc
+
+# Проверяет, что образ ПК действительно загружается: QEMU (TCG), serial-консоль,
+# ждём systemd и строку логина. Запускается вручную; по умолчанию берёт образ
+# из релиза v1.1.0.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза с образом ПК"
+        default: "v1.1.0"
+      timeout:
+        description: "Сколько ждать загрузку, секунд"
+        default: "600"
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Скачать образ из релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p img
+          gh release download "${{ inputs.tag || 'v1.1.0' }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "playerok-os-pc-*.img.xz" \
+            --dir img
+          ls -lh img
+
+      - name: Распаковать
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 xz-utils
+          xz -dc img/playerok-os-pc-*.img.xz > pc.img
+          ls -lh pc.img
+
+      - name: Загрузка в QEMU
+        run: |
+          set +e
+          timeout "${{ inputs.timeout || '600' }}" qemu-system-x86_64 \
+            -m 2048 -smp 2 -nographic -no-reboot \
+            -drive file=pc.img,format=raw,if=virtio,index=0 \
+            -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+            > boot.log 2>&1
+          echo "qemu exit=$?"
+          tail -80 boot.log
+        continue-on-error: false
+
+      - name: Проверить признаки загрузки
+        run: |
+          grep -aE "playerok-os login:|Reached target .*Multi-User|Playerok OS" boot.log \
+            || { echo "Нет признаков загрузки — смотри лог выше"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-log
+          path: boot.log
+          retention-days: 7
