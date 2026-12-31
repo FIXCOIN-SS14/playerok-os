@@ -185,6 +185,11 @@ pre .c { color: #8fa79a; }
 .hard li::before { content: "—"; font-family: var(--mono); color: var(--copper); }
 .hard .file { margin-top: 16px; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); word-break: break-all; }
 
+/* ролик */
+.video-wrap { margin: 0; border: 1px solid var(--line); background: var(--paper-2); padding: 10px; }
+.video-wrap video { display: block; width: 100%; max-width: 100%; aspect-ratio: 16 / 9; background: var(--ink); }
+.video-wrap figcaption { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); padding: 10px 6px 2px; }
+
 /* подпись */
 footer { border-top: 1px solid var(--line); padding-block: 34px 44px; display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
 footer a { color: var(--ink-2); }
@@ -206,6 +211,7 @@ footer .mono { font-family: var(--mono); font-size: 11.5px; }
   <header class="top">
     <div class="brand"><b>Playerok OS</b><span>v1.1.0</span></div>
     <nav class="nav">
+      <a href="#video">Ролик</a>
       <a href="#inside">Что внутри</a>
       <a href="#install">Установка</a>
       <a href="#plugins">Плагины</a>
@@ -254,6 +260,21 @@ footer .mono { font-family: var(--mono); font-size: 11.5px; }
 </div>
 
 <div class="wrap">
+  <section id="video">
+    <div class="sec-head">
+      <h2>Тридцать секунд</h2>
+      <p>Короткий обзор: что внутри, как ставится, на чём работает.
+        Обзор функций и установки, без лишних слов.</p>
+    </div>
+    <figure class="video-wrap">
+      <video controls preload="metadata" poster="media/poster.jpg" playsinline>
+        <source src="media/playerok-os-promo.mp4" type="video/mp4">
+        Ваш браузер не показывает видео. Файл лежит в <span class="mono">site/media/playerok-os-promo.mp4</span>.
+      </video>
+      <figcaption>Playerok OS v1.1.0 · 30 секунд · 1080p</figcaption>
+    </figure>
+  </section>
+
   <section id="inside">
     <div class="sec-head">
       <h2>Что внутри</h2>
